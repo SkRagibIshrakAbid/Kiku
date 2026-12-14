@@ -17,7 +17,18 @@ struct SummaryInspector: View {
                 }
             }
         } else {
-            ContentUnavailableView("No Summary", systemImage: "text.alignleft")
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Summary").font(.headline)
+                    Text("Written by the local model").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+                notice("Record a conversation and its summary appears here when you stop.", systemImage: "text.alignleft")
+                    .padding(16)
+                Spacer()
+            }
         }
     }
 

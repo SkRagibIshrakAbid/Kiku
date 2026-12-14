@@ -44,7 +44,13 @@ struct MainWindow: View {
             try? await session.prepareTranslation()
             await engine.translationDownloadFinished()
         }
-        .onAppear { engine.refreshDevices() }
+        .onAppear {
+            engine.refreshDevices()
+            // Don't start with the cursor in the search field.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                NSApp.windows.first { $0.identifier?.rawValue.contains("main") == true }?.makeFirstResponder(nil)
+            }
+        }
     }
 
     private var deleteTitle: String {
@@ -161,15 +167,11 @@ struct SessionDetail: View {
             if let session = engine.library.selected {
                 ConversationView(session: session, ui: ui)
             } else {
-                ContentUnavailableView {
-                    Label("No Session Selected", systemImage: "captions.bubble")
-                } description: {
-                    Text("Pick a session in the sidebar, or start a new one.")
-                } actions: {
-                    Button("New Session") { engine.library.newSession() }
-                }
+                // Nothing selected (e.g. no sessions yet): offer to start, like an empty session. Record makes one.
+                EmptySessionView(isRecording: false)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 Divider()

@@ -51,7 +51,7 @@ struct ConversationView: View {
     }
 }
 
-private struct EmptySessionView: View {
+struct EmptySessionView: View {
     @Environment(Engine.self) private var engine
     let isRecording: Bool
 

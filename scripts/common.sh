@@ -4,8 +4,6 @@
 
 APP_NAME="Kiku"
 BUNDLE_ID="com.local.kiku"
-LEGACY_NAME="LiveTranslate"                 # the app's name before it became Kiku
-LEGACY_BUNDLE_ID="com.local.livetranslate"
 DEFAULT_MODEL="mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit"
 MLX_LM_VERSION="0.32.2"
 UV_VERSION="0.13.15"
@@ -27,10 +25,8 @@ UV_CACHE="$SUPPORT_DIR/uv-cache"      # uv package cache
 VENV_DIR="$SUPPORT_DIR/venv"          # mlx-lm
 HF_DIR="$SUPPORT_DIR/hf"              # LLM weights (HF_HOME)
 
-FLUID_DIR="$HOME/Library/Application Support/FluidAudio"   # speaker models from older versions (no longer used)
 LOG_DIR="$HOME/Library/Logs/$APP_NAME"
 SESSIONS_DIR="$SUPPORT_DIR/Sessions"  # the user's saved sessions (conversations + summaries)
-TRANSCRIPTS_DIR="$HOME/Documents/$LEGACY_NAME"   # markdown transcripts written by older versions
 PREFS_FILE="$HOME/Library/Preferences/$BUNDLE_ID.plist"
 OTHER_DIRS=(
     "$HOME/Library/Caches/$BUNDLE_ID"
@@ -93,73 +89,3 @@ app_is_stale() {
     [[ -n "$(find "$REPO_DIR/Sources" "$REPO_DIR/Package.swift" "$REPO_DIR/Resources" -newer "$APP_BIN" -type f 2>/dev/null | head -1)" ]]
 }
 
-# The app used to be called LiveTranslate. Moves its models, sessions and settings to Kiku's places (so nothing is
-# downloaded again) and removes what's left of the old app. Does nothing once that's done.
-migrate_legacy() {
-    local old_app="$APPS_DIR/$LEGACY_NAME.app"
-    local old_support="$HOME/Library/Application Support/$LEGACY_NAME"
-    local old_logs="$HOME/Library/Logs/$LEGACY_NAME"
-    local old_prefs="$HOME/Library/Preferences/$LEGACY_BUNDLE_ID.plist"
-    local old_other=(
-        "$HOME/Library/Caches/$LEGACY_BUNDLE_ID"
-        "$HOME/Library/HTTPStorages/$LEGACY_BUNDLE_ID"
-        "$HOME/Library/HTTPStorages/$LEGACY_BUNDLE_ID.binarycookies"
-        "$HOME/Library/Saved Application State/$LEGACY_BUNDLE_ID.savedState"
-        "$HOME/Library/WebKit/$LEGACY_BUNDLE_ID"
-        "$(getconf DARWIN_USER_CACHE_DIR 2>/dev/null || echo /nonexistent/)$LEGACY_BUNDLE_ID"
-        "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo /nonexistent/)$LEGACY_BUNDLE_ID"
-    )
-    local found=0 p
-    for p in "$old_app" "$old_support" "$old_logs" "$old_prefs"; do [[ -e "$p" ]] && found=1; done
-    defaults read "$LEGACY_BUNDLE_ID" >/dev/null 2>&1 && found=1
-    (( found )) || return 0
-
-    step "LiveTranslate is now Kiku: moving your models, sessions and settings"
-    osascript -e "tell application id \"$LEGACY_BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-    sleep 1
-    pkill -f "$old_app/Contents/MacOS/$LEGACY_NAME" 2>/dev/null || true
-    pkill -f "$old_support/venv/bin/python" 2>/dev/null || true
-
-    # Let macOS know the old app no longer needs its speech models (Kiku reserves its own on first use).
-    [[ -x "$old_app/Contents/MacOS/$LEGACY_NAME" ]] && "$old_app/Contents/MacOS/$LEGACY_NAME" --release-assets >/dev/null 2>&1
-
-    if [[ -d "$old_support" ]]; then
-        if [[ ! -e "$SUPPORT_DIR" ]]; then
-            mv "$old_support" "$SUPPORT_DIR" || die "Couldn't move $old_support"
-            # The Python environment records absolute paths: point them at the new folder.
-            local f link
-            while IFS= read -r f; do sed -i '' "s|$old_support|$SUPPORT_DIR|g" "$f"; done \
-                < <(grep -rlI --fixed-strings "$old_support" "$VENV_DIR" 2>/dev/null)
-            while IFS= read -r -d '' f; do
-                link="$(readlink "$f")"
-                [[ "$link" == "$old_support"* ]] && ln -sfn "$SUPPORT_DIR${link#"$old_support"}" "$f"
-            done < <(find "$SUPPORT_DIR" -path "$HF_DIR" -prune -o -type l -print0 2>/dev/null)
-            ok "Moved models and sessions to ${SUPPORT_DIR/#$HOME/~}"
-        else
-            # Both exist: keep Kiku's files, bring over any sessions only the old folder has.
-            mkdir -p "$SESSIONS_DIR"
-            local moved=0
-            for f in "$old_support/Sessions"/*.json; do
-                [[ -e "$f" && ! -e "$SESSIONS_DIR/$(basename "$f")" ]] && mv "$f" "$SESSIONS_DIR/" && moved=$((moved + 1))
-            done
-            (( moved )) && ok "Moved $moved sessions to ${SESSIONS_DIR/#$HOME/~}"
-            rm -rf "$old_support"
-        fi
-    fi
-
-    if defaults read "$LEGACY_BUNDLE_ID" >/dev/null 2>&1; then
-        if ! defaults read "$BUNDLE_ID" >/dev/null 2>&1; then
-            defaults export "$LEGACY_BUNDLE_ID" - | sed 's/LiveTranslateOverlay/KikuOverlay/' | defaults import "$BUNDLE_ID" - \
-                && ok "Kept your settings"
-        fi
-        defaults delete "$LEGACY_BUNDLE_ID" >/dev/null 2>&1 || true
-    fi
-    rm -f "$old_prefs"
-
-    tccutil reset All "$LEGACY_BUNDLE_ID" >/dev/null 2>&1 || true
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$old_app" >/dev/null 2>&1 || true
-    rm -rf "$old_app" "$old_logs" "${old_other[@]}"
-    rm -rf "$BUILD_DIR"/*/release/"$LEGACY_NAME"* "$BUILD_DIR"/release/"$LEGACY_NAME"* 2>/dev/null
-    ok "Removed the old LiveTranslate app"
-    warn "macOS will ask again for microphone / system-audio access, because the app has a new name."
-}

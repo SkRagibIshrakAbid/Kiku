@@ -76,9 +76,6 @@ scripts/uninstall.sh
 
 </details>
 
-> [!NOTE]
-> **Formerly LiveTranslate.** Running `scripts/setup.sh` or `scripts/run.sh` once moves the old app's models, sessions and settings to Kiku (nothing is downloaded again). macOS then asks for audio access again, because the app's name changed.
-
 ## ⌨️ Shortcuts
 
 | Shortcut | Action |
@@ -126,7 +123,6 @@ To see what your Mac offers, run:
 | Settings | `~/Library/Preferences/com.local.kiku.plist` |
 | Logs | `~/Library/Logs/Kiku/` |
 | Build files | `.build/` in this folder |
-| Transcripts from older versions | `~/Documents/LiveTranslate/` |
 | Speech models | managed by macOS; released by the uninstaller |
 | Translation packs | shared with macOS; remove them in System Settings → General → Language & Region → Translation Languages |
 

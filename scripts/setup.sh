@@ -21,7 +21,6 @@ while [[ $# -gt 0 ]]; do
         *) die "Unknown option: $1 (see --help)" ;;
     esac
 done
-migrate_legacy   # before reading settings, so a model chosen under the old name is kept
 if [[ -z "$MODEL" ]]; then
     MODEL="$(defaults read "$BUNDLE_ID" llmModel 2>/dev/null || echo "$DEFAULT_MODEL")"
 fi
@@ -99,14 +98,6 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Older versions detected speakers with FluidAudio models; they're no longer used.
-for d in "$FLUID_DIR/Models/sortformer" "$FLUID_DIR/Models/ls-eend"; do
-    if [[ -d "$d" ]]; then
-        kb=$(size_kb "$d"); rm -rf "$d" && ok "Removed unused speaker model ${d/#$HOME/~} ($(human "$kb"))"
-    fi
-done
-rmdir "$FLUID_DIR/Models" "$FLUID_DIR" 2>/dev/null || true
-
 step "Speech model"
 "$APP_BIN" --prepare || warn "Some models couldn't be prepared now; the app will try again when you press Start."
 
