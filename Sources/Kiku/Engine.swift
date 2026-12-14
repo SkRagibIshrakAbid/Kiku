@@ -1,0 +1,543 @@
+import AVFoundation
+import Foundation
+import Observation
+import Translation
+
+/// Connects audio capture → speech-to-text → sentence building → translation → the session library,
+/// and writes each session's summary after a recording stops.
+@Observable
+@MainActor
+final class Engine {
+    static let shared = Engine()
+
+    let library = SessionLibrary()
+
+    // MARK: Settings (persisted)
+
+    /// What is spoken and what it's translated into. Changes only while not recording.
+    var languagePair: LanguagePair {
+        didSet {
+            UserDefaults.standard.set(try? JSONEncoder().encode(languagePair), forKey: "languagePair")
+            if languagePair != oldValue { Task { await refreshLanguagePair() } }
+        }
+    }
+    let languages = LanguageCatalog()
+    /// The last few pairs used for recording, newest first (for the language menu's "Recent" section).
+    private(set) var recentPairs: [LanguagePair] = {
+        guard let data = UserDefaults.standard.data(forKey: "recentLanguagePairs") else { return [] }
+        return (try? JSONDecoder().decode([LanguagePair].self, from: data)) ?? []
+    }()
+
+    var source: InputSource {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(source), forKey: "source") }
+    }
+    var llmEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(llmEnabled, forKey: "llmEnabled")
+            llmEnabled ? startLLM() : stopLLM()
+        }
+    }
+    var model: String {
+        didSet { UserDefaults.standard.set(model, forKey: "llmModel") }
+    }
+    var glossary: String {
+        didSet { UserDefaults.standard.set(glossary, forKey: "glossary") }
+    }
+
+    // MARK: State
+
+    private(set) var isRunning = false
+    private(set) var isStarting = false
+    private(set) var status = ""
+    var errorMessage: String?
+    private(set) var level: Float = 0
+    private(set) var llmState: LLMServer.State = .off
+    /// Apple Translation for the current pair: installed, needs a download, or not offered (the local model only).
+    private(set) var translationStatus: LanguageCatalog.Status = .installed
+    private(set) var recordingStartedAt: Date?
+    /// The session being summarized right now, and its summary so far.
+    private(set) var summarizingID: UUID?
+    private(set) var summaryDraft = ""
+    private(set) var summaryError: [UUID: String] = [:]
+    var showSummary = true
+    /// For `--demo-session`: play this file instead of capturing audio, then stop.
+    var demoFile: URL?
+    /// Set to ask SwiftUI to download the current pair's translation pack.
+    var translationDownload: TranslationSession.Configuration?
+
+    private(set) var apps: [AudioApp] = []
+    private(set) var micDevices: [InputDevice] = []
+
+    // MARK: Pipeline parts
+
+    private var capture: AudioCapture?
+    private var transcriber: Transcriber?
+    private var builder = SentenceBuilder()
+    private var recordingPair = LanguagePair.default
+    // Separate sessions so the live line and finished phrases never wait on each other.
+    private var quick = QuickTranslator(pair: .default)
+    private var quickLive = QuickTranslator(pair: .default)
+    private let server = LLMServer()
+    private var eventsTask: Task<Void, Never>?
+    private var eventsContinuation: AsyncStream<TranscriptEvent>.Continuation?
+    private var sessionStart = Date()
+    private var currentRecordingID = UUID()
+
+    private var pendingVolatile: String?
+    private var lastVolatileTranslated = ""
+    private var volatileTask: Task<Void, Never>?
+
+    private var summaryQueue: [UUID] = []
+    private var summaryTask: Task<Void, Never>?
+
+    private var llmQueue: [UUID] = []
+    private var llmWorker: Task<Void, Never>?
+
+    private init() {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "source"), let saved = try? JSONDecoder().decode(InputSource.self, from: data) {
+            source = saved
+        } else {
+            source = .system(appBundleID: nil)
+        }
+        if let data = defaults.data(forKey: "languagePair"), let saved = try? JSONDecoder().decode(LanguagePair.self, from: data),
+           !saved.isSameLanguage {
+            languagePair = saved
+        } else {
+            languagePair = .default
+        }
+        llmEnabled = defaults.object(forKey: "llmEnabled") as? Bool ?? true
+        model = defaults.string(forKey: "llmModel") ?? AppPaths.defaultModel
+        glossary = defaults.string(forKey: "glossary") ?? ""
+    }
+
+    // MARK: App lifecycle
+
+    func launch() {
+        library.load()
+        if library.selectedID == nil { library.selectedID = library.sessions.first?.id }
+        refreshDevices()
+        if llmEnabled { startLLM() }
+        Task {
+            await languages.loadSources()
+            await refreshLanguagePair()
+            if translationStatus == .download { requestTranslationDownload() }
+        }
+    }
+
+    func shutdown() {
+        capture?.stop()
+        if isRunning { library.endRecording() }
+        library.saveNow()
+        server.stop()
+    }
+
+    func translationDownloadFinished() async {
+        translationDownload = nil
+        await refreshLanguagePair()
+    }
+
+    /// Re-reads what's available for the current pair (after a change or a download).
+    func refreshLanguagePair() async {
+        let pair = languagePair
+        await languages.loadTargets(for: pair.source)
+        switch await QuickTranslator.status(pair) {
+        case .installed: translationStatus = .installed
+        case .supported: translationStatus = .download
+        default: translationStatus = .modelOnly
+        }
+    }
+
+    /// Asks macOS to download the current pair's Apple translation pack (it shows its own sheet).
+    func requestTranslationDownload() {
+        translationDownload = .init(source: languagePair.sourceLanguage, target: languagePair.targetLanguage)
+    }
+
+    /// Picks a new "from" language; keeps the "to" language if it still works, otherwise English (or the first one).
+    func setSourceLanguage(_ source: String) async {
+        guard !isRunning, !isStarting else { return }
+        var pair = languagePair
+        pair.source = source
+        await languages.loadTargets(for: source)
+        if pair.isSameLanguage || languages.target(pair.target) == nil {
+            pair.target = pair.sourceCode == "en" ? (languages.target("ja") != nil ? "ja" : languages.targets.first?.id ?? "en")
+                                                  : (languages.target("en") != nil ? "en" : languages.targets.first?.id ?? "en")
+        }
+        languagePair = pair
+    }
+
+    func setTargetLanguage(_ target: String) {
+        guard !isRunning, !isStarting else { return }
+        languagePair.target = target
+    }
+
+    /// The swap button: only possible when the "to" language can also be recognized.
+    var swapTarget: LanguagePair? {
+        guard let speech = languages.speechLocale(for: languagePair.target) else { return nil }
+        return LanguagePair(source: speech, target: languages.targetID(forSpeechLocale: languagePair.source))
+    }
+
+    func swapLanguages() {
+        guard !isRunning, !isStarting, let swapped = swapTarget else { return }
+        languagePair = swapped
+    }
+
+    func refreshDevices() {
+        apps = AudioApp.all()
+        micDevices = InputDevice.all()
+    }
+
+    // MARK: LLM
+
+    func startLLM() {
+        server.start(model: model) { [weak self] state in
+            self?.llmState = state
+            if state == .ready { self?.queueOwedSummaries() }
+        }
+        llmState = server.state
+    }
+
+    func stopLLM() {
+        server.stop()
+        llmState = .off
+    }
+
+    func restartLLM() {
+        stopLLM()
+        if llmEnabled { startLLM() }
+    }
+
+    // MARK: Session
+
+    func toggle() {
+        if isRunning { Task { await stop() } } else { Task { await start(in: library.selectedID) } }
+    }
+
+    /// Records into a new session.
+    func startInNewSession() {
+        guard !isRunning, !isStarting else { return }
+        let id = library.newSession()
+        Task { await start(in: id) }
+    }
+
+    var sourceName: String {
+        if demoFile != nil { return "Test file" }
+        switch source {
+        case .system(nil): return "All system audio"
+        case .system(let id?): return apps.first { $0.id == id }?.name ?? "App audio"
+        case .mic(nil): return "Default microphone"
+        case .mic(let uid?): return micDevices.first { $0.id == uid }?.name ?? "Microphone"
+        }
+    }
+
+    /// Records into `sessionID` (continuing it), or into a new session if nil.
+    func start(in sessionID: UUID?) async {
+        guard !isRunning, !isStarting else { return }
+        isStarting = true
+        errorMessage = nil
+        defer { isStarting = false; status = "" }
+
+        if source.isMic, !(await MicCapture.requestPermission()) {
+            errorMessage = "Microphone access is off. Allow it in System Settings → Privacy & Security → Microphone."
+            return
+        }
+
+        // Live translation comes first: a summary in progress waits until this recording stops.
+        if let running = summarizingID {
+            summaryTask?.cancel()
+            if !summaryQueue.contains(running) { summaryQueue.insert(running, at: 0) }
+        }
+        let target = sessionID.flatMap { library.session($0) } != nil ? sessionID! : library.newSession()
+        library.selectedID = target
+        let pair = languagePair
+        recordingPair = pair
+        recentPairs = Array(([pair] + recentPairs.filter { $0 != pair }).prefix(4))
+        UserDefaults.standard.set(try? JSONEncoder().encode(recentPairs), forKey: "recentLanguagePairs")
+        builder = SentenceBuilder(language: pair.source)
+        quick = QuickTranslator(pair: pair)
+        quickLive = QuickTranslator(pair: pair)
+        let languageName = LanguagePair.displayName(pair.source, regional: false)
+
+        // 1. Speech-to-text.
+        status = await Transcriber.assetsInstalled(pair.sourceLocale) ? "Starting…" : "Downloading the \(languageName) speech model…"
+        let transcriber = Transcriber(locale: pair.sourceLocale)
+        let (events, continuation) = AsyncStream<TranscriptEvent>.makeStream()
+        do {
+            try await transcriber.start { continuation.yield($0) }
+        } catch {
+            errorMessage = "Couldn't start \(languageName) speech recognition: \(error.localizedDescription)"
+            return
+        }
+        self.transcriber = transcriber
+        eventsContinuation = continuation
+        eventsTask = Task { [weak self] in
+            for await event in events { self?.handle(event) }
+        }
+
+        // The first Apple translation in a session takes about a second; get it out of the way now.
+        Task {
+            _ = await quick.translate("OK")
+            _ = await quickLive.translate("OK")
+        }
+        await refreshLanguagePair()
+        if translationStatus == .download { requestTranslationDownload() }
+
+        // 2. Audio.
+        let capture: AudioCapture
+        if let demoFile {
+            capture = FilePlayback(url: demoFile, speed: 3) {
+                Task { @MainActor in await Engine.shared.stop() }
+            }
+        } else {
+            switch source {
+            case .system(let app): capture = SystemAudioTap(appBundleID: app)
+            case .mic(let uid): capture = MicCapture(deviceUID: uid)
+            }
+        }
+        let toSpeech = PCMConverter(target: .speech16k)
+        let speechQueue = DispatchQueue(label: "Kiku.speech", qos: .userInitiated)
+        let meter = LevelMeter()
+        sessionStart = Date()
+        guard let recordingID = library.beginRecording(in: target, sourceName: sourceName, pair: pair) else { return }
+        currentRecordingID = recordingID
+        do {
+            try capture.start { buffer in
+                guard let mono = toSpeech.convert(buffer) else { return }
+                speechQueue.async { transcriber.feed(mono) }
+                if let level = meter.add(mono.rmsLevel) {
+                    Task { @MainActor in Engine.shared.level = level }
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            await transcriber.stop()
+            self.transcriber = nil
+            continuation.finish()
+            eventsContinuation = nil
+            library.endRecording()
+            return
+        }
+        self.capture = capture
+        recordingStartedAt = sessionStart
+        isRunning = true
+    }
+
+    func stop() async {
+        guard isRunning else { return }
+        isRunning = false
+        capture?.stop()
+        capture = nil
+        // Let the last phrase finish and come through before closing the event stream.
+        await transcriber?.stop()
+        transcriber = nil
+        eventsContinuation?.finish()
+        eventsContinuation = nil
+        await eventsTask?.value
+        eventsTask = nil
+        level = 0
+        recordingStartedAt = nil
+        let sessionID = library.recordingSessionID
+        library.endRecording()
+        if let sessionID { queueSummary(sessionID) }
+        if demoFile != nil { NSLog("Kiku: demo recording finished") }
+    }
+
+    // MARK: Events
+
+    private func handle(_ event: TranscriptEvent) {
+        switch event {
+        case let .volatile(text, _, _):
+            guard !text.isEmpty else { library.live = LiveLine(); return }
+            library.live.original = text
+            translateVolatile(text)
+
+        case let .final(text, start, end):
+            library.live = LiveLine()
+            pendingVolatile = nil
+            guard !text.isEmpty else { return }
+            let speechEnd = sessionStart.addingTimeInterval(end)
+            for action in builder.ingest(text: text, start: start, end: end) {
+                apply(action, speechEnd: speechEnd)
+            }
+        }
+    }
+
+    /// Puts a sentence-builder result on screen and starts its translations.
+    private func apply(_ action: SentenceBuilder.Action, speechEnd: Date) {
+        let now = Date()
+        switch action {
+        case let .newLine(id, kind, text, start, end):
+            var line = Utterance(id: id, recordingID: currentRecordingID, kind: kind, original: text,
+                                 start: start, end: end, wallTime: now)
+            line.textLatency = max(0, now.timeIntervalSince(speechEnd))
+            if kind == .interjection { line.quickTranslation = builder.knownTranslation(text, target: recordingPair.target) }
+            library.append(line)
+            if kind == .interjection, line.quickTranslation != nil { return }   // known reaction: done
+            translateQuick(id, text, speechEnd: speechEnd)
+            if kind == .sentence, llmEnabled, llmState == .ready { enqueueLLM(id) }
+
+        case let .extendLine(id, text, end):
+            // A cut-off sentence continued: show the whole sentence and translate it again.
+            library.update(id) {
+                $0.original = text
+                $0.end = end
+                $0.llmTranslation = nil
+            }
+            translateQuick(id, text, speechEnd: speechEnd)
+            if llmEnabled, llmState == .ready { enqueueLLM(id) }
+        }
+    }
+
+    private func translateQuick(_ id: UUID, _ text: String, speechEnd: Date) {
+        Task {
+            let translated = await quick.translate(text)
+            // Ignore it if the line has grown since.
+            guard library.utterance(id)?.original == text else { return }
+            library.update(id) {
+                $0.quickTranslation = translated
+                $0.quickLatency = max(0, Date().timeIntervalSince(speechEnd))
+            }
+        }
+    }
+
+    /// Translates the in-progress phrase at most ~4 times a second, always the newest text.
+    private func translateVolatile(_ text: String) {
+        pendingVolatile = text
+        guard volatileTask == nil else { return }
+        volatileTask = Task {
+            while let next = pendingVolatile, next != lastVolatileTranslated {
+                pendingVolatile = nil
+                let translated = await quickLive.translate(next)
+                lastVolatileTranslated = next
+                if let translated, !library.live.original.isEmpty { library.live.translation = translated }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            volatileTask = nil
+        }
+    }
+
+    private func enqueueLLM(_ id: UUID) {
+        if llmQueue.contains(id) { return }   // already waiting; it reads the newest text when its turn comes
+        llmQueue.append(id)
+        library.update(id) { $0.refining = true }
+        guard llmWorker == nil else { return }
+        llmWorker = Task {
+            while !llmQueue.isEmpty {
+                // If people talk faster than the LLM keeps up, skip the oldest lines (they keep the quick translation).
+                while llmQueue.count > 3 {
+                    let skipped = llmQueue.removeFirst()
+                    library.update(skipped) { $0.refining = false }
+                }
+                let id = llmQueue.removeFirst()
+                guard let utterance = library.utterance(id) else { continue }
+                let translator = LLMTranslator(model: server.model, pair: recordingPair)
+                let speechEnd = sessionStart.addingTimeInterval(utterance.end)
+                do {
+                    let translated = try await translator.translate(
+                        original: utterance.original,
+                        context: library.context(before: id, limit: 6),
+                        glossary: glossary,
+                        onPartial: { _ in })
+                    // The sentence may have grown while we waited; then a newer request is queued.
+                    guard library.utterance(id)?.original == utterance.original else { continue }
+                    library.update(id) {
+                        $0.llmTranslation = translated.isEmpty ? nil : translated
+                        $0.refining = false
+                        $0.llmLatency = max(0, Date().timeIntervalSince(speechEnd))
+                    }
+                } catch {
+                    NSLog("Kiku: LLM translation failed: \(error)")
+                    library.update(id) { $0.refining = false }
+                }
+            }
+            llmWorker = nil
+        }
+    }
+
+    // MARK: Summaries
+
+    /// Asks for a summary of `id` once nothing is recording and the LLM is ready.
+    func queueSummary(_ id: UUID) {
+        guard library.session(id)?.summaryOwed == true || library.session(id)?.summary == nil else { return }
+        if !summaryQueue.contains(id) { summaryQueue.append(id) }
+        runSummaries()
+    }
+
+    /// Writes the summary again from scratch.
+    func regenerateSummary(_ id: UUID) {
+        if !summaryQueue.contains(id) { summaryQueue.append(id) }
+        forceFull.insert(id)
+        runSummaries()
+    }
+
+    private var forceFull: Set<UUID> = []
+
+    /// Sessions with recordings their summary doesn't cover yet (for example from before the LLM was on).
+    func queueOwedSummaries() {
+        for session in library.sessions where session.summaryOwed && session.id != library.recordingSessionID {
+            if !summaryQueue.contains(session.id) { summaryQueue.append(session.id) }
+        }
+        runSummaries()
+    }
+
+    func summaryIsQueued(_ id: UUID) -> Bool { summaryQueue.contains(id) }
+
+    private func runSummaries() {
+        guard summaryTask == nil, !isRunning, !isStarting, llmEnabled, llmState == .ready else { return }
+        guard !summaryQueue.isEmpty else { return }
+        let id = summaryQueue.removeFirst()
+        guard let session = library.session(id), session.sentences.count > 0 else { runSummaries(); return }
+
+        // The whole session if it fits in one request; otherwise the old summary plus what's new.
+        let full = forceFull.remove(id) != nil || session.summary == nil
+            || Summarizer.chunks(session.lines).count == 1
+        let covered = full ? 0 : (session.summary?.recordingCount ?? 0)
+        let newRecordings = Set(session.recordings.dropFirst(covered).map(\.id))
+        let lines = full ? session.lines : session.lines.filter { newRecordings.contains($0.recordingID) }
+        let previous = full ? nil : session.summary?.text
+        let recordingCount = session.finishedRecordings
+
+        summarizingID = id
+        summaryDraft = ""
+        summaryError[id] = nil
+        let summarizer = Summarizer(model: server.model, pair: session.pair)
+        summaryTask = Task {
+            let started = Date()
+            do {
+                let result = try await summarizer.summarize(lines: lines, previous: previous) { text in
+                    Task { @MainActor in
+                        if Engine.shared.summarizingID == id { Engine.shared.summaryDraft = text }
+                    }
+                }
+                try Task.checkCancellation()
+                library.setSummary(id, text: result.text, title: result.title, recordingCount: recordingCount)
+                library.saveNow()
+                NSLog("Kiku: summary of \(lines.count) lines took \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+            } catch is CancellationError {
+                // A recording started; it's queued again.
+            } catch {
+                if !Task.isCancelled { summaryError[id] = "Couldn't write the summary: \(error.localizedDescription)" }
+            }
+            summarizingID = nil
+            summaryDraft = ""
+            summaryTask = nil
+            runSummaries()
+        }
+    }
+}
+
+/// Averages audio levels and reports one value about every 100 ms. Audio thread only.
+final class LevelMeter {
+    private var sum: Float = 0
+    private var count = 0
+
+    func add(_ rms: Float) -> Float? {
+        sum += rms
+        count += 1
+        guard count >= 6 else { return nil }
+        let value = min(1, (sum / Float(count)) * 4)
+        sum = 0
+        count = 0
+        return value
+    }
+}

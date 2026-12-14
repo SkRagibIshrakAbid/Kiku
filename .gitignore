@@ -1,0 +1,11 @@
+.build/
+.me/
+*.xcodeproj
+.DS_Store
+
+# Personal data never belongs in the repo: audio clips and exported sessions/transcripts
+*.wav
+*.m4a
+*.mp3
+*.aiff
+Sessions/
