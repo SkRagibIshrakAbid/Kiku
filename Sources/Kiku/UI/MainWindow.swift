@@ -64,12 +64,7 @@ struct MainToolbar: ToolbarContent {
             SourceMenu()
                 .labelStyle(.titleAndIcon)
             RecordButton()
-            Button {
-                OverlayController.shared.toggle()
-            } label: {
-                Label("Floating Captions", systemImage: "rectangle.bottomthird.inset.filled")
-            }
-            .help("Show or hide the floating captions over other apps")
+            CaptionsButton()
             Button {
                 engine.showSummary.toggle()
             } label: {

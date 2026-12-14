@@ -21,6 +21,16 @@ enum UITestHook {
             }
             v.subviews.forEach { walk($0, depth + 1) }
         }
+        let overlay = OverlayController.shared
+        for screen in NSScreen.screens {
+            out += "screen \(OverlayController.displayID(screen)) \(screen.localizedName) visible=\(screen.visibleFrame)\n"
+        }
+        out += "overlay shown=\(overlay.isShown) choice=\(overlay.displayChoice) on=\(overlay.panelDisplay.map(String.init) ?? "-") "
+            + "frame=\(overlay.panelFrame.map { "\($0)" } ?? "-") options=\(overlay.displayOptions.map(\.name))\n"
+        out += "target=\(overlay.targetScreen.map(OverlayController.displayID).map(String.init) ?? "-") main=\(NSScreen.main.map(OverlayController.displayID) ?? 0)\n"
+        for window in NSApp.windows {
+            out += "win id=\(window.identifier?.rawValue ?? "nil") visible=\(window.isVisible) screen=\(window.screen.map(OverlayController.displayID) ?? 0) \(type(of: window))\n"
+        }
         for window in NSApp.windows where window.isVisible {
             out += "window \(window.title) \(window.frame)\n"
             if let root = window.contentView?.superview { walk(root, 0) }
@@ -65,6 +75,20 @@ enum UITestHook {
         case "rename": if let id = library.selectedID { library.rename(id, to: argument) }
         case "dump": dump(to: dumpURL)
         case "delete": if let id = library.selectedID { library.delete(id) }
+        case "overlay":
+            let overlay = OverlayController.shared
+            let words = argument.split(separator: " ").map(String.init)
+            switch words.first ?? "" {
+            case "on": overlay.show()
+            case "off": overlay.hide()
+            case "display":
+                let which = words.count > 1 ? words[1] : "auto"
+                if which == "auto" { overlay.displayChoice = 0 }
+                else if let n = Int(which), overlay.displays.indices.contains(n) { overlay.displayChoice = overlay.displays[n].id }
+                else if let raw = UInt32(which.dropFirst()), which.hasPrefix("#") { overlay.displayChoice = raw }  // any id
+            case "settings": UserDefaults.standard.set("display", forKey: "settingsTab")
+            default: break
+            }
         default: break
         }
     }

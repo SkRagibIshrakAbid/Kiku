@@ -2,14 +2,19 @@ import AppKit
 import SwiftUI
 
 struct SettingsView: View {
+    @AppStorage("settingsTab") private var tab = "general"
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag("general")
             TranslationSettings()
                 .tabItem { Label("Translation", systemImage: "character.bubble") }
+                .tag("translation")
             DisplaySettings()
                 .tabItem { Label("Display", systemImage: "textformat.size") }
+                .tag("display")
         }
         .frame(width: 540, height: 460)
     }
@@ -100,11 +105,21 @@ private struct DisplaySettings: View {
                 Toggle("Show the original text", isOn: $showOriginal)
                 Slider(value: $fontScale, in: 0.8...2.0) { Text("Text size") }
             }
-            Section("Floating captions") {
+            Section {
+                Toggle("Show floating captions", isOn: Binding(
+                    get: { OverlayController.shared.isShown },
+                    set: { $0 ? OverlayController.shared.show() : OverlayController.shared.hide() }))
+                CaptionDisplayPicker(title: "Show on")
                 Slider(value: $overlayOpacity, in: 0.2...1.0) { Text("Background") }
                 Stepper("Shows \(overlayLines) line\(overlayLines == 1 ? "" : "s")", value: $overlayLines, in: 1...5)
                 Toggle("Ignore clicks (can't be moved while on)", isOn: $clickThrough)
                     .onChange(of: clickThrough) { _, _ in OverlayController.shared.applySettings() }
+            } header: {
+                Text("Floating captions")
+            } footer: {
+                Text("A caption strip that stays on top of other apps and full-screen video. Drag it to move it; "
+                     + "dragging it onto another display makes that its display.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -147,7 +162,10 @@ struct MenuBarView: View {
             Divider()
         }
         Button("Show Window") { showWindow() }
-        Button("Show or Hide Floating Captions") { OverlayController.shared.toggle() }
+        Toggle("Floating Captions", isOn: Binding(
+            get: { OverlayController.shared.isShown },
+            set: { $0 ? OverlayController.shared.show() : OverlayController.shared.hide() }))
+        Menu("Show Captions On") { CaptionDisplayPicker().pickerStyle(.inline).labelsHidden() }
         Divider()
         SettingsLink { Text("Settings…") }
         Button("Quit Kiku") { NSApp.terminate(nil) }

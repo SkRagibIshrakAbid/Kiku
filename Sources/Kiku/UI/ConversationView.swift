@@ -90,6 +90,11 @@ private struct EmptySessionView: View {
                     SourceMenu().fixedSize()
                 }
                 .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("Captions over other apps")
+                    CaptionsButton().fixedSize()
+                }
+                .foregroundStyle(.secondary)
                 Text("⌘R starts and stops · the summary is written when you stop")
                     .font(.caption).foregroundStyle(.tertiary)
             }

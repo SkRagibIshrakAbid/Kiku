@@ -130,8 +130,11 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(engine.isRunning || engine.isStarting)
             Divider()
-            Button("Show or Hide Floating Captions") { OverlayController.shared.toggle() }
-                .keyboardShortcut("o", modifiers: [.command, .option])
+            Button(OverlayController.shared.isShown ? "Hide Floating Captions" : "Show Floating Captions") {
+                OverlayController.shared.toggle()
+            }
+            .keyboardShortcut("o", modifiers: [.command, .option])
+            Menu("Show Captions On") { CaptionDisplayPicker().pickerStyle(.inline).labelsHidden() }
         }
         CommandGroup(after: .sidebar) {
             Button(engine.showSummary ? "Hide Summary" : "Show Summary") { engine.showSummary.toggle() }
