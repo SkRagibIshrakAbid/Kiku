@@ -50,40 +50,20 @@ if (( NO_LLM )); then
     defaults write "$BUNDLE_ID" llmEnabled -bool false
     warn "Skipping the LLM: translations will come from Apple Translation only."
 else
-    step "Private Python environment for the LLM (in $SUPPORT_DIR)"
-    if [[ ! -x "$BIN_DIR/uv" ]]; then
-        TMP="$(mktemp -d)"
-        trap 'rm -rf "$TMP"' EXIT
-        URL="https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-aarch64-apple-darwin.tar.gz"
-        curl -fsSL "$URL" -o "$TMP/uv.tar.gz" || die "Couldn't download uv"
-        curl -fsSL "$URL.sha256" -o "$TMP/uv.sha256" || die "Couldn't download uv checksum"
-        EXPECTED="$(awk '{print $1}' "$TMP/uv.sha256")"
-        ACTUAL="$(shasum -a 256 "$TMP/uv.tar.gz" | awk '{print $1}')"
-        [[ "$EXPECTED" == "$ACTUAL" ]] || die "uv checksum mismatch"
-        mkdir -p "$BIN_DIR"
-        tar -xzf "$TMP/uv.tar.gz" -C "$TMP"
-        cp "$TMP/uv-aarch64-apple-darwin/uv" "$BIN_DIR/uv"
-        chmod +x "$BIN_DIR/uv"
-    fi
-    ok "uv $("$BIN_DIR/uv" --version | awk '{print $2}')"
-
-    if [[ ! -x "$VENV_DIR/bin/python" ]]; then
-        "$BIN_DIR/uv" venv --quiet --python "$PYTHON_VERSION" "$VENV_DIR"
-    fi
-    if ! "$VENV_DIR/bin/python" -c "import mlx_lm, sys; sys.exit(0 if mlx_lm.__version__ == '$MLX_LM_VERSION' else 1)" 2>/dev/null; then
-        "$BIN_DIR/uv" pip install --quiet --python "$VENV_DIR/bin/python" "mlx-lm==$MLX_LM_VERSION"
-    fi
-    "$BIN_DIR/uv" cache clean --quiet 2>/dev/null || true   # the download cache isn't needed after install
-    ok "Python $("$VENV_DIR/bin/python" -c 'import platform; print(platform.python_version())'), mlx-lm $MLX_LM_VERSION"
-
-    step "LLM weights: $MODEL"
-    echo "This is a large download the first time (the default model is about 17 GB). It resumes if interrupted."
-    "$VENV_DIR/bin/python" - "$MODEL" <<'PY' || die "Model download failed. Run setup.sh again to resume."
-import sys
-from huggingface_hub import snapshot_download
-path = snapshot_download(repo_id=sys.argv[1])
-print("saved to", path)
-PY
+    step "Local model: $MODEL"
+    echo "This is a large download the first time (the default model is about 17 GB). If it's interrupted, finished files are kept."
+    "$REPO_DIR/Resources/install-model.sh" --model "$MODEL" | while IFS= read -r line; do
+        case "$line" in
+            "STEP python") echo "• Private Python (in ${SUPPORT_DIR/#$HOME/~})" ;;
+            "STEP packages") echo "• mlx-lm" ;;
+            "STEP model") echo "• Model weights" ;;
+            TOTAL\ *) echo "  Model size: $(human $(( ${line#TOTAL } / 1024 ))) (files already downloaded are skipped)" ;;
+            DONE) ;;
+            ERROR\ *) echo "${RED}✗ ${line#ERROR }${RESET}" >&2 ;;
+            *) echo "  $line" ;;
+        esac
+    done
+    (( PIPESTATUS[0] == 0 )) || die "Setting up the local model failed. Run setup.sh again to resume."
     defaults write "$BUNDLE_ID" llmModel "$MODEL"
     defaults write "$BUNDLE_ID" llmEnabled -bool true
     ok "Model ready"

@@ -97,11 +97,31 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            HStack(spacing: 5) {
-                Circle().fill(llmColor).frame(width: 7, height: 7)
-                Text(llmLabel)
+            if engine.installer.isRunning {
+                Button { engine.installer.showSheet = true } label: {
+                    HStack(spacing: 6) {
+                        ProgressView(value: engine.installer.fraction ?? 0).frame(width: 80)
+                        Text("Downloading the local model" + (engine.installer.fraction.map { " · \(Int($0 * 100))%" } ?? "…"))
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Show the download")
+            } else if engine.llmState == .notInstalled {
+                Button { engine.installer.showSheet = true } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(.gray).frame(width: 7, height: 7)
+                        Text("Local model not downloaded · ") + Text("Download…").foregroundStyle(Color.accentColor)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Optional: refines translations and writes summaries")
+            } else {
+                HStack(spacing: 5) {
+                    Circle().fill(llmColor).frame(width: 7, height: 7)
+                    Text(llmLabel)
+                }
+                .help(llmHelp)
             }
-            .help(llmHelp)
             Spacer()
             let l = engine.library.latencySummary
             Text("Delay after speech · text \(fmt(l.text)) · quick translation \(fmt(l.quick)) · refined \(fmt(l.llm))")
@@ -129,7 +149,7 @@ struct StatusBar: View {
 
     private var llmHelp: String {
         switch engine.llmState {
-        case .notInstalled: return "Run scripts/setup.sh to install it"
+        case .notInstalled: return "Download it in Settings → Translation"
         case .failed(let message): return message
         default: return "Refines translations and writes summaries"
         }

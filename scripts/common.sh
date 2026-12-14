@@ -5,9 +5,6 @@
 APP_NAME="Kiku"
 BUNDLE_ID="com.local.kiku"
 DEFAULT_MODEL="mlx-community/Qwen3-30B-A3B-Instruct-2507-4bit"
-MLX_LM_VERSION="0.32.2"
-UV_VERSION="0.13.15"
-PYTHON_VERSION="3.12"
 
 [[ -n "${BASH_SOURCE[0]:-}" ]] || { echo "Run these scripts with bash (e.g. scripts/setup.sh), not by sourcing them in zsh." >&2; return 1 2>/dev/null || exit 1; }
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -58,8 +55,11 @@ die()  { echo "${RED}✗ $*${RESET}" >&2; exit 1; }
 size_kb() { if [[ -e "$1" ]]; then du -sk "$1" 2>/dev/null | awk '{print $1}'; else echo 0; fi; }
 human() { awk -v kb="$1" 'BEGIN { if (kb >= 1048576) printf "%.1f GB", kb/1048576; else if (kb >= 1024) printf "%.0f MB", kb/1024; else printf "%d KB", kb }'; }
 
-# Builds the Swift app and assembles ~/Applications/Kiku.app.
+# Builds the Swift app and assembles Kiku.app in $1 (default ~/Applications).
 build_app() {
+    local apps_dir="${1:-$APPS_DIR}"
+    local app_path="$apps_dir/$APP_NAME.app"
+    local app_bin="$app_path/Contents/MacOS/$APP_NAME"
     step "Building $APP_NAME (Swift, release)"
     mkdir -p "$LOG_DIR"
     if ! (cd "$REPO_DIR" && swift build -c release --scratch-path "$BUILD_DIR" --cache-path "$BUILD_DIR/cache" \
@@ -69,18 +69,19 @@ build_app() {
     fi
     [[ -x "$BUILD_DIR/release/$APP_NAME" ]] || die "Build produced no binary"
 
-    mkdir -p "$APPS_DIR"
-    rm -rf "$APP_PATH"
-    mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+    mkdir -p "$apps_dir"
+    rm -rf "$app_path"
+    mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
     # SwiftPM with only the Command Line Tools records SDK 26.0 in the binary, and macOS then treats the app
     # as an older one (for example, Translation reports installed language packs as missing). Record the real SDK.
     vtool -set-build-version macos 26.0 "$(xcrun --show-sdk-version)" -replace \
-        -output "$APP_BIN" "$BUILD_DIR/release/$APP_NAME" 2>/dev/null || cp "$BUILD_DIR/release/$APP_NAME" "$APP_BIN"
-    cp "$REPO_DIR/Resources/Info.plist" "$APP_PATH/Contents/Info.plist"
-    cp "$REPO_DIR/Resources/AppIcon.icns" "$APP_PATH/Contents/Resources/AppIcon.icns"
+        -output "$app_bin" "$BUILD_DIR/release/$APP_NAME" 2>/dev/null || cp "$BUILD_DIR/release/$APP_NAME" "$app_bin"
+    cp "$REPO_DIR/Resources/Info.plist" "$app_path/Contents/Info.plist"
+    cp "$REPO_DIR/Resources/AppIcon.icns" "$app_path/Contents/Resources/AppIcon.icns"
+    cp "$REPO_DIR/Resources/install-model.sh" "$app_path/Contents/Resources/install-model.sh"
     # Ad-hoc signature: enough for a personal app and for the privacy prompts.
-    codesign --force --sign - --identifier "$BUNDLE_ID" "$APP_PATH" >/dev/null 2>&1 || die "codesign failed"
-    ok "App installed at $APP_PATH"
+    codesign --force --sign - --identifier "$BUNDLE_ID" "$app_path" >/dev/null 2>&1 || die "codesign failed"
+    ok "App built at $app_path"
 }
 
 # True if any source file is newer than the installed app.

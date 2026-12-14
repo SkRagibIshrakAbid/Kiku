@@ -40,6 +40,9 @@ struct MainWindow: View {
         } message: {
             Text("Its conversation and summary are moved to the Trash.")
         }
+        .sheet(isPresented: Binding(get: { engine.installer.showSheet }, set: { engine.installer.showSheet = $0 })) {
+            ModelSetupView()
+        }
         .translationTask(engine.translationDownload) { session in
             try? await session.prepareTranslation()
             await engine.translationDownloadFinished()
@@ -160,8 +163,12 @@ struct SessionDetail: View {
                        color: .orange, onClose: nil, actionTitle: "Download…") { engine.requestTranslationDownload() }
                     .padding([.horizontal, .top], 12)
             } else if engine.translationStatus == .modelOnly && (!engine.llmEnabled || engine.llmState == .notInstalled) {
-                Banner(text: "Apple Translation doesn't offer \(engine.languagePair.displayLabel), so translations need the local model, which is off.",
-                       color: .orange, onClose: nil, actionTitle: "Turn On") { engine.llmEnabled = true }
+                let installed = engine.llmState != .notInstalled
+                Banner(text: "Apple Translation doesn't offer \(engine.languagePair.displayLabel), so translations need the local model, which is "
+                             + (installed ? "off." : "not downloaded yet."),
+                       color: .orange, onClose: nil, actionTitle: installed ? "Turn On" : "Download…") {
+                    if installed { engine.llmEnabled = true } else { engine.installer.showSheet = true }
+                }
                     .padding([.horizontal, .top], 12)
             }
             if let session = engine.library.selected {

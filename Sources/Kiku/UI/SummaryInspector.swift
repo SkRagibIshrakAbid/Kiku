@@ -90,7 +90,10 @@ struct SummaryInspector: View {
         case .starting:
             notice("The local model is loading. The summary is written as soon as it's ready.", systemImage: "hourglass")
         case .notInstalled:
-            notice("Summaries need the local model. Install it with scripts/setup.sh.", systemImage: "cpu")
+            VStack(alignment: .leading, spacing: 10) {
+                notice("Summaries are written by the local model, which isn't downloaded yet.", systemImage: "cpu")
+                Button("Download the Local Model…") { engine.installer.showSheet = true }
+            }
         case .failed(let message):
             VStack(alignment: .leading, spacing: 10) {
                 notice(message, systemImage: "exclamationmark.triangle")

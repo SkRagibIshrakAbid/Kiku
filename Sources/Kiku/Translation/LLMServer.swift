@@ -16,6 +16,18 @@ final class LLMServer {
 
     static var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: AppPaths.venvPython.path) }
 
+    /// Python and mlx-lm are there and the model finished downloading (it has a config and no partial files).
+    static func isInstalled(model: String) -> Bool {
+        guard isInstalled else { return false }
+        let folder = AppPaths.modelFolder(model)
+        let fm = FileManager.default
+        guard let snapshots = try? fm.contentsOfDirectory(atPath: folder.appending(path: "snapshots").path),
+              snapshots.contains(where: { fm.fileExists(atPath: folder.appending(path: "snapshots/\($0)/config.json").path) })
+        else { return false }
+        let blobs = (try? fm.contentsOfDirectory(atPath: folder.appending(path: "blobs").path)) ?? []
+        return !blobs.contains { $0.hasSuffix(".incomplete") }
+    }
+
     /// Kills a server left behind by an earlier crash of this app.
     static func killOrphans() {
         let pkill = Process()
@@ -28,7 +40,7 @@ final class LLMServer {
     func start(model: String, onChange: @escaping (State) -> Void) {
         stop()
         self.model = model
-        guard Self.isInstalled else {
+        guard Self.isInstalled(model: model) else {
             state = .notInstalled; onChange(state); return
         }
         Self.killOrphans()

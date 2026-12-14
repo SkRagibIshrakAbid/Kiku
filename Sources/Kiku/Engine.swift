@@ -11,6 +11,8 @@ final class Engine {
     static let shared = Engine()
 
     let library = SessionLibrary()
+    /// Downloads the local model from inside the app.
+    let installer = ModelInstaller()
 
     // MARK: Settings (persisted)
 
@@ -118,6 +120,14 @@ final class Engine {
         if library.selectedID == nil { library.selectedID = library.sessions.first?.id }
         refreshDevices()
         if llmEnabled { startLLM() }
+        installer.onFinished = { [weak self] in
+            guard let self else { return }
+            if self.llmEnabled { self.restartLLM() } else { self.llmEnabled = true }
+        }
+        // First launch from the DMG: offer the model download once (it's optional).
+        if llmEnabled, !LLMServer.isInstalled(model: model), !UserDefaults.standard.bool(forKey: "modelSetupDismissed") {
+            installer.showSheet = true
+        }
         Task {
             await languages.loadSources()
             await refreshLanguagePair()
@@ -126,6 +136,7 @@ final class Engine {
     }
 
     func shutdown() {
+        installer.cancel()
         capture?.stop()
         if isRunning { library.endRecording() }
         library.saveNow()
@@ -200,6 +211,19 @@ final class Engine {
     func stopLLM() {
         server.stop()
         llmState = .off
+    }
+
+    /// Downloads the current model (and Python + mlx-lm if needed), with progress in the setup sheet.
+    func downloadModel() {
+        installer.showSheet = true
+        installer.start(model: model)
+    }
+
+    /// Stops the server and deletes the model, Python and mlx-lm. Sessions stay.
+    func removeModel() {
+        stopLLM()
+        installer.removeAll()
+        if llmEnabled { startLLM() }   // reports "not installed"
     }
 
     func restartLLM() {

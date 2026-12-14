@@ -22,6 +22,7 @@ struct SettingsView: View {
 
 private struct GeneralSettings: View {
     @Environment(Engine.self) private var engine
+    private let showUninstall = State(initialValue: false)
 
     var body: some View {
         Form {
@@ -41,8 +42,71 @@ private struct GeneralSettings: View {
                     Button("Show in Finder") { AppPaths.ensure(AppPaths.logs); NSWorkspace.shared.open(AppPaths.logs) }
                 }
             }
+            Section {
+                LabeledContent("Remove Kiku from this Mac") {
+                    Button("Uninstall Kiku…", role: .destructive) { showUninstall.wrappedValue = true }
+                }
+                Text("Deletes the local model and everything else Kiku downloaded or created, and moves the app to the Trash. "
+                     + "You choose whether your sessions are kept.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: showUninstall.projectedValue) { UninstallView() }
+    }
+}
+
+/// Confirms and runs the in-app uninstall.
+struct UninstallView: View {
+    @Environment(\.dismiss) private var dismiss
+    private let deleteSessions = State(initialValue: false)
+    private let working = State(initialValue: false)
+
+    var body: some View {
+        let items = Uninstaller.items()
+        let total = items.reduce(0) { $0 + $1.bytes }
+        let sessions = Uninstaller.sessionCount
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Uninstall Kiku?").font(.title2.weight(.semibold))
+            Text("This deletes \(ModelInstaller.format(total)) that Kiku downloaded or created:")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(items) { item in
+                        HStack {
+                            Text(item.url.path.replacingOccurrences(of: AppPaths.home.path, with: "~"))
+                                .lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(ModelInstaller.format(item.bytes)).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+                .font(.system(.caption, design: .monospaced))
+            }
+            .frame(maxHeight: 140)
+            Text("It also clears Kiku's settings and audio permissions, lets macOS remove the speech models Kiku used, "
+                 + (Uninstaller.appToTrash != nil ? "and moves Kiku to the Trash." : "and quits Kiku (drag it to the Trash yourself)."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if sessions > 0 {
+                Toggle("Also delete my \(sessions) saved session\(sessions == 1 ? "" : "s") (can't be undone)",
+                       isOn: deleteSessions.projectedValue)
+            }
+            Text("Apple's translation packs are shared with macOS; remove them in System Settings → General → "
+                 + "Language & Region → Translation Languages.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                if working.wrappedValue { ProgressView().controlSize(.small) }
+                Button("Uninstall", role: .destructive) {
+                    working.wrappedValue = true
+                    let delete = deleteSessions.wrappedValue
+                    Task { await Uninstaller.run(deleteSessions: delete) }
+                }
+                .disabled(working.wrappedValue)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
     }
 }
 
@@ -50,6 +114,8 @@ private struct TranslationSettings: View {
     @Environment(Engine.self) private var engine
     // Plain State storage: the @State macro needs Xcode's SwiftUI macro plugin.
     private let modelDraft = State(initialValue: "")
+    private let confirmRemove = State(initialValue: false)
+    private let installedSize = State(initialValue: Int64(0))
 
     var body: some View {
         @Bindable var engine = engine
@@ -63,16 +129,35 @@ private struct TranslationSettings: View {
             }
             Section("Local model") {
                 Toggle("Refine translations and write summaries with the local model", isOn: $engine.llmEnabled)
+                LabeledContent("Status") {
+                    if engine.installer.isRunning {
+                        Button("Downloading" + (engine.installer.fraction.map { " · \(Int($0 * 100))%" } ?? "…")) {
+                            engine.installer.showSheet = true
+                        }
+                    } else if LLMServer.isInstalled(model: engine.model) {
+                        HStack {
+                            Text("Downloaded · \(ModelInstaller.format(installedSize.wrappedValue)) on disk").foregroundStyle(.secondary)
+                            Button("Remove…") { confirmRemove.wrappedValue = true }
+                        }
+                    } else {
+                        HStack {
+                            Text("Not downloaded").foregroundStyle(.secondary)
+                            Button("Download…") { engine.installer.showSheet = true }
+                        }
+                    }
+                }
                 HStack {
                     TextField("Model", text: modelDraft.projectedValue)
                         .font(.system(.body, design: .monospaced))
                     Button("Apply") {
                         engine.model = modelDraft.wrappedValue.trimmingCharacters(in: .whitespaces)
-                        engine.restartLLM()
+                        if LLMServer.isInstalled(model: engine.model) { engine.restartLLM() }
+                        else { engine.installer.showSheet = true }
                     }
                     .disabled(modelDraft.wrappedValue.trimmingCharacters(in: .whitespaces) == engine.model)
                 }
-                Text("The model must already be downloaded. To get another one, run: scripts/setup.sh --model <hugging-face-id>")
+                Text("Any MLX model from Hugging Face, e.g. mlx-community/Qwen3-14B-4bit (about 8 GB, for Macs with 16 GB). "
+                     + "Kiku offers to download it when you apply.")
                     .font(.caption).foregroundStyle(.secondary)
                 if case .failed(let message) = engine.llmState {
                     Text(message).font(.caption).foregroundStyle(.red)
@@ -88,6 +173,19 @@ private struct TranslationSettings: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: engine.installer.phase == .running) {
+            installedSize.wrappedValue = await Task.detached { ModelInstaller.installedBytes() }.value
+        }
+        .alert("Remove the local model?", isPresented: confirmRemove.projectedValue) {
+            Button("Remove", role: .destructive) {
+                engine.removeModel()
+                installedSize.wrappedValue = 0
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Frees \(ModelInstaller.format(installedSize.wrappedValue)). Translations keep working with Apple Translation; "
+                 + "you can download the model again at any time.")
+        }
         .onAppear { modelDraft.wrappedValue = engine.model }
     }
 }

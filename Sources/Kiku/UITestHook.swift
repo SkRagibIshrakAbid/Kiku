@@ -10,6 +10,7 @@ enum UITestHook {
 
     /// Writes the window's table views (the sidebar list) and their rows, for checking what's on screen.
     private static func dump(to url: URL) {
+        let engine0 = Engine.shared
         var out = "sessions: \(Engine.shared.library.sessions.count), filtered: \(Engine.shared.library.filtered.count)\n"
         func walk(_ v: NSView, _ depth: Int) {
             if let table = v as? NSTableView {
@@ -21,6 +22,8 @@ enum UITestHook {
             }
             v.subviews.forEach { walk($0, depth + 1) }
         }
+        let inst = engine0.installer
+        out += "model phase=\(inst.phase) step=\(inst.step?.rawValue ?? "-") bytes=\(inst.downloadedBytes)/\(inst.totalBytes ?? -1) sheet=\(inst.showSheet) llm=\(engine0.llmState) installed=\(LLMServer.isInstalled(model: engine0.model))\n"
         let overlay = OverlayController.shared
         for screen in NSScreen.screens {
             out += "screen \(OverlayController.displayID(screen)) \(screen.localizedName) visible=\(screen.visibleFrame)\n"
@@ -75,6 +78,17 @@ enum UITestHook {
         case "rename": if let id = library.selectedID { library.rename(id, to: argument) }
         case "dump": dump(to: dumpURL)
         case "delete": if let id = library.selectedID { library.delete(id) }
+        case "model":
+            switch argument {
+            case "download": engine.downloadModel()
+            case "cancel": engine.installer.cancel()
+            case "remove": engine.removeModel()
+            case "sheet": engine.installer.showSheet = true
+            case "close": engine.installer.showSheet = false
+            default: break
+            }
+        case "uninstall":
+            Task { await Uninstaller.run(deleteSessions: argument == "delete") }
         case "overlay":
             let overlay = OverlayController.shared
             let words = argument.split(separator: " ").map(String.init)
@@ -96,7 +110,7 @@ enum UITestHook {
     private static func snapshot(to url: URL) {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.contains("main") == true })
                 ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
-              let view = window.contentView?.superview,
+              let view = (window.attachedSheet ?? window).contentView?.superview,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         // Translucent (behind-window) areas only draw through the window server; draw them flat for the picture.
         var changed: [(NSVisualEffectView, NSVisualEffectView.BlendingMode)] = []

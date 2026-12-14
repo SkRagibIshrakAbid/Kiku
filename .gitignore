@@ -9,3 +9,6 @@
 *.mp3
 *.aiff
 Sessions/
+
+# Built disk images (scripts/package.sh)
+dist/

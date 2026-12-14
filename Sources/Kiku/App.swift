@@ -175,4 +175,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// An open sheet (model download, uninstall) would otherwise stop the app from quitting.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            Engine.shared.installer.showSheet = false
+            for window in NSApp.windows { if let sheet = window.attachedSheet { window.endSheet(sheet) } }
+        }
+        return .terminateNow
+    }
 }

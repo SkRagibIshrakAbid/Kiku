@@ -34,47 +34,26 @@ No accounts, no API keys, no cloud: speech recognition, translation and summarie
 | 🪟 **Floating captions** | An always-on-top caption strip that works over full-screen video. Click **Captions** in the toolbar, and pick which display it appears on. |
 | 🔒 **Stays on your Mac** | Sessions are plain JSON files on your Mac, and audio is never saved. Export any session as Markdown. |
 
-## 🚀 Quick start
+## 📥 Download
 
-**You need:**
-- an Apple Silicon Mac with macOS 26 or newer (32 GB RAM recommended for the default LLM)
-- the Xcode Command Line Tools: `xcode-select --install` (full Xcode isn't needed)
-- about 25 GB of free disk space, or 4 GB without the LLM
+**You need** an Apple Silicon Mac with macOS 26 or newer. For the local model: 25 GB of free disk space, and 32 GB RAM is recommended.
 
-**Install** everything (safe to run again at any time):
-```bash
-scripts/setup.sh
-```
+1. Download **`Kiku-x.y.dmg`** from [Releases](../../releases/latest), open it, and drag **Kiku** to **Applications**.
+2. **The first time you open it**, macOS says it can't check Kiku for malicious software, because Kiku isn't signed with a paid Apple Developer ID. Click **Done**, then open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Kiku. You only do this once.
+   <details><summary>Or with one Terminal command</summary>
 
-**Start** the app (it rebuilds first if the code changed):
-```bash
-scripts/run.sh
-```
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Kiku.app
+   ```
+   </details>
+3. Kiku offers to **download the local model** (optional, about 17 GB; if it's interrupted, the parts already finished are kept). It refines translations and writes the summaries. Until then, or if you skip it, Kiku translates with Apple Translation.
 
-**Remove** the app and everything it downloaded. It asks before deleting your saved sessions:
-```bash
-scripts/uninstall.sh
-```
-
-**First run:**
+**First recording**
 1. Pick what to listen to in the toolbar: all system audio, one app (e.g. Zoom or Chrome), or a microphone.
-2. Press **Record** (⌘R). macOS asks for *Screen & System Audio Recording* (audio only) or *Microphone* access the first time.
+2. Press **Record** (⌘R). The first time, macOS asks for *Screen & System Audio Recording* (audio only) or *Microphone* access.
 3. If the translation pack for your languages isn't installed yet, macOS offers to download it.
 
-<details>
-<summary><b>Setup and uninstall options</b></summary>
-
-| Command | What it does |
-|---|---|
-| `setup.sh --model <hf-id>` | Use another MLX model, e.g. `mlx-community/Qwen3-14B-4bit` (smaller, ~8 GB) |
-| `setup.sh --no-llm` | Skip the LLM; use Apple Translation only |
-| `setup.sh --rebuild` | Force rebuilding the app |
-| `uninstall.sh --yes` | Don't ask; your saved sessions are **kept** |
-| `uninstall.sh --yes --delete-sessions` | Don't ask; delete saved sessions too |
-| `uninstall.sh --keep-sessions` | Never touch saved sessions |
-| `uninstall.sh --purge-source` | Also delete this source folder |
-
-</details>
+**Uninstall:** **Settings → General → Uninstall Kiku…** deletes everything Kiku downloaded or created and moves the app to the Trash. You choose whether your sessions are kept.
 
 ## ⌨️ Shortcuts
 
@@ -110,14 +89,14 @@ flowchart LR
 
 To see what your Mac offers, run:
 ```bash
-~/Applications/Kiku.app/Contents/MacOS/Kiku --list-languages
+/Applications/Kiku.app/Contents/MacOS/Kiku --list-languages
 ```
 
 ## 📁 What goes where
 
 | What | Where |
 |---|---|
-| App | `~/Applications/Kiku.app` |
+| App | `/Applications/Kiku.app` (from the disk image) or `~/Applications/Kiku.app` (built from source) |
 | uv, Python, mlx-lm, LLM weights | `~/Library/Application Support/Kiku/` |
 | **Your sessions** | `~/Library/Application Support/Kiku/Sessions/` |
 | Settings | `~/Library/Preferences/com.local.kiku.plist` |
@@ -126,7 +105,7 @@ To see what your Mac offers, run:
 | Speech models | managed by macOS; released by the uninstaller |
 | Translation packs | shared with macOS; remove them in System Settings → General → Language & Region → Translation Languages |
 
-`uninstall.sh` removes all of these except Apple's translation packs and the Command Line Tools. Your sessions are deleted only if you say yes; if you keep them, reinstalling picks them up again.
+**Settings → General → Uninstall Kiku…** (or `scripts/uninstall.sh`) removes all of these except Apple's translation packs and the Command Line Tools. Your sessions are deleted only if you say yes; if you keep them, reinstalling picks them up again.
 
 ## 🩺 Troubleshooting
 
@@ -139,7 +118,7 @@ Open System Settings → Privacy & Security → *Screen & System Audio Recording
 <details>
 <summary><b>"Local model failed"</b></summary>
 
-See `~/Library/Logs/Kiku/llm-server.log`. Running `scripts/setup.sh` again repairs a missing model or Python environment.
+See `~/Library/Logs/Kiku/llm-server.log`. Remove the local model and download it again in **Settings → Translation** (or run `scripts/setup.sh`); this repairs a missing model or Python environment. The download log is `~/Library/Logs/Kiku/model-install.log`.
 </details>
 
 <details>
@@ -148,7 +127,46 @@ See `~/Library/Logs/Kiku/llm-server.log`. Running `scripts/setup.sh` again repai
 When the LLM falls behind, older lines keep their quick Apple translation so the newest line stays current.
 </details>
 
-## 🛠️ Development
+## 🛠️ Build from source
+
+You need the Xcode Command Line Tools (`xcode-select --install`); full Xcode isn't needed.
+
+**Build** the app and set up the local model (safe to run again at any time):
+```bash
+scripts/setup.sh
+```
+
+**Start** the app (it rebuilds first if the code changed):
+```bash
+scripts/run.sh
+```
+
+**Build the disk image** `dist/Kiku-<version>.dmg` for a release:
+```bash
+scripts/package.sh
+```
+
+**Remove** everything, including the build files. It asks before deleting your saved sessions:
+```bash
+scripts/uninstall.sh
+```
+
+<details>
+<summary><b>Setup and uninstall options</b></summary>
+
+| Command | What it does |
+|---|---|
+| `setup.sh --model <hf-id>` | Use another MLX model, e.g. `mlx-community/Qwen3-14B-4bit` (smaller, ~8 GB) |
+| `setup.sh --no-llm` | Skip the local model; use Apple Translation only |
+| `setup.sh --rebuild` | Force rebuilding the app |
+| `uninstall.sh --yes` | Don't ask; your saved sessions are **kept** |
+| `uninstall.sh --yes --delete-sessions` | Don't ask; delete saved sessions too |
+| `uninstall.sh --keep-sessions` | Never touch saved sessions |
+| `uninstall.sh --purge-source` | Also delete this source folder |
+
+</details>
+
+### Testing
 
 **Run an audio file through the pipeline** (speech-to-text, sentences, translation) and print the lines with timings:
 ```bash
@@ -168,7 +186,7 @@ open ~/Applications/Kiku.app --args --demo-session /path/to/audio.wav
 
 ```
 Package.swift                 Swift package, no dependencies
-Resources/                    Info.plist (bundle id, privacy texts), app icon
+Resources/                    Info.plist, app icon, install-model.sh (the model download, shared by the app and setup.sh)
 Sources/Kiku/
   App.swift                   app, menus and shortcuts, menu bar, command-line flags
   Engine.swift                the pipeline: capture → speech-to-text → sentences → translation
@@ -177,6 +195,6 @@ Sources/Kiku/
   Translation/                Apple Translation, mlx_lm.server, LLM client, summarizer, language lists
   Model/                      sessions, recordings, storage, paths
   UI/                         main window, sidebar, conversation, summary, floating captions, settings
-scripts/                      setup.sh, run.sh, uninstall.sh, common.sh (every path the app uses)
+scripts/                      setup.sh, run.sh, package.sh (the disk image), uninstall.sh, common.sh (every path)
 ```
 </details>
