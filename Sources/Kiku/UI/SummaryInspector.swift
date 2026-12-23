@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The selected session's summary, written by the local model after each recording.
+/// The selected session's summary: updated by the local model every minute while recording, and written in full after Stop.
 struct SummaryInspector: View {
     @Environment(Engine.self) private var engine
 
@@ -25,7 +25,7 @@ struct SummaryInspector: View {
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Divider()
-                notice("Record a conversation and its summary appears here when you stop.", systemImage: "text.alignleft")
+                notice("Record a conversation and its summary appears here.", systemImage: "text.alignleft")
                     .padding(16)
                 Spacer()
             }
@@ -47,9 +47,9 @@ struct SummaryInspector: View {
                     .disabled(session.sentences.isEmpty || engine.summarizingID == session.id)
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(session.summary?.text ?? "", forType: .string)
+                    NSPasteboard.general.setString(shownText(session) ?? "", forType: .string)
                 }
-                .disabled(session.summary == nil)
+                .disabled(shownText(session) == nil)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -66,20 +66,20 @@ struct SummaryInspector: View {
         let summarizing = engine.summarizingID == session.id
         if summarizing && !engine.summaryDraft.isEmpty {
             MarkdownText(engine.summaryDraft)
-        } else if let summary = session.summary {
-            MarkdownText(summary.text)
+        } else if let text = shownText(session) {
+            MarkdownText(text)
         } else if let error = engine.summaryError[session.id] {
             notice(error, systemImage: "exclamationmark.triangle")
         } else if session.sentences.isEmpty {
             notice(engine.library.recordingSessionID == session.id
-                   ? "The summary is written when this recording stops."
-                   : "Nothing to summarize yet. Record a conversation and the summary appears here when you stop.",
+                   ? waitingText
+                   : "Nothing to summarize yet. Record a conversation and the summary appears here.",
                    systemImage: "text.alignleft")
         } else if !engine.llmEnabled || engine.llmState != .ready {
             modelNotice
         } else {
             notice(engine.library.recordingSessionID == session.id
-                   ? "The summary is written when this recording stops." : "Waiting to write the summary…",
+                   ? waitingText : "Waiting to write the summary…",
                    systemImage: "hourglass")
         }
     }
@@ -113,12 +113,27 @@ struct SummaryInspector: View {
             .font(.callout)
     }
 
+    /// The running summary until the full one replaces it.
+    private func shownText(_ session: Session) -> String? { session.notes?.summary ?? session.summary?.text }
+
+    private var waitingText: String {
+        engine.liveNotesEnabled ? "The summary appears after the first minute and is updated every minute."
+                                : "The summary is written when this recording stops."
+    }
+
     private func status(_ session: Session) -> String {
         if engine.summarizingID == session.id { return "Writing…" }
+        let recording = engine.library.recordingSessionID == session.id
+        if recording, engine.liveNotesEnabled, engine.llmState == .ready {
+            if engine.liveNotesFailed { return "The last update failed · trying again within a minute" }
+            if session.notes?.summary != nil, let updated = session.notes?.updatedAt {
+                return "Live · updated \(updated.formatted(date: .omitted, time: .shortened))"
+            }
+        }
         guard let summary = session.summary else { return "Written by the local model" }
         let ago = summary.updatedAt.formatted(.relative(presentation: .named))
         var text = "Updated \(ago) · covers \(summary.recordingCount) recording\(summary.recordingCount == 1 ? "" : "s")"
-        if engine.library.recordingSessionID == session.id { text += " · updates when you stop" }
+        if recording { text += engine.liveNotesEnabled ? " · updates every minute" : " · updates when you stop" }
         else if session.summaryOwed { text += " · update pending" }
         return text
     }

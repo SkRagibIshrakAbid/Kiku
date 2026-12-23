@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Translation
 
-/// The main window: sessions on the left, the conversation in the middle, the summary on the right.
+/// The main window: sessions on the left, the conversation in the middle, the summary and open questions on the right.
 struct MainWindow: View {
     @Environment(Engine.self) private var engine
     let ui: WindowState
@@ -16,8 +16,10 @@ struct MainWindow: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
         } detail: {
             SessionDetail(ui: ui)
-                .inspector(isPresented: $engine.showSummary) {
-                    SummaryInspector()
+                .inspector(isPresented: Binding(
+                    get: { engine.showSummary || engine.showQuestions },
+                    set: { shown in if !shown { engine.showSummary = false; engine.showQuestions = false } })) {
+                    SidePanels()
                         .inspectorColumnWidth(min: 260, ideal: 330, max: 520)
                 }
         }
@@ -61,6 +63,27 @@ struct MainWindow: View {
     }
 }
 
+/// The summary above the open questions; either can be hidden.
+struct SidePanels: View {
+    @Environment(Engine.self) private var engine
+
+    var body: some View {
+        if engine.showSummary && engine.showQuestions {
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    SummaryInspector().frame(height: geometry.size.height * 0.56)
+                    Divider()
+                    QuestionsPanel().frame(maxHeight: .infinity)
+                }
+            }
+        } else if engine.showQuestions {
+            QuestionsPanel()
+        } else {
+            SummaryInspector()
+        }
+    }
+}
+
 // MARK: - Toolbar
 
 struct MainToolbar: ToolbarContent {
@@ -72,6 +95,7 @@ struct MainToolbar: ToolbarContent {
             LanguageBar()
             SourceMenu()
                 .labelStyle(.titleAndIcon)
+            if engine.source.isMic { MicLevelButton() }
             RecordButton()
             CaptionsButton()
             Button {
@@ -80,6 +104,12 @@ struct MainToolbar: ToolbarContent {
                 Label("Summary", systemImage: "sidebar.right")
             }
             .help("Show or hide the summary (⌥⌘S)")
+            Button {
+                engine.showQuestions.toggle()
+            } label: {
+                Label("Questions", systemImage: "questionmark.bubble")
+            }
+            .help("Show or hide the questions (⌥⌘U)")
         }
     }
 }

@@ -4,7 +4,7 @@ import Observation
 import Translation
 
 /// Connects audio capture → speech-to-text → sentence building → translation → the session library,
-/// and writes each session's summary after a recording stops.
+/// keeps live notes (summary and open questions) while recording, and writes the full summary after a recording stops.
 @Observable
 @MainActor
 final class Engine {
@@ -46,6 +46,18 @@ final class Engine {
         didSet { UserDefaults.standard.set(glossary, forKey: "glossary") }
     }
 
+    /// Raise or lower the microphone by itself, or by `micGainDB`. Both can change while recording.
+    var micGainAutomatic: Bool {
+        didSet { UserDefaults.standard.set(micGainAutomatic, forKey: "micGainAutomatic"); applyMicGain() }
+    }
+    var micGainDB: Double {
+        didSet { UserDefaults.standard.set(micGainDB, forKey: "micGainDB"); applyMicGain() }
+    }
+    /// Update the summary and the questions every minute while recording.
+    var liveNotesEnabled: Bool {
+        didSet { UserDefaults.standard.set(liveNotesEnabled, forKey: "liveNotesEnabled") }
+    }
+
     // MARK: State
 
     private(set) var isRunning = false
@@ -53,6 +65,8 @@ final class Engine {
     private(set) var status = ""
     var errorMessage: String?
     private(set) var level: Float = 0
+    /// The gain on the microphone right now (nil when not recording one).
+    private(set) var currentMicGainDB: Float?
     private(set) var llmState: LLMServer.State = .off
     /// Apple Translation for the current pair: installed, needs a download, or not offered (the local model only).
     private(set) var translationStatus: LanguageCatalog.Status = .installed
@@ -62,6 +76,10 @@ final class Engine {
     private(set) var summaryDraft = ""
     private(set) var summaryError: [UUID: String] = [:]
     var showSummary = true
+    var showQuestions = true
+    /// The session whose live notes are being updated right now, and whether the last update failed.
+    private(set) var updatingNotesID: UUID?
+    private(set) var liveNotesFailed = false
     /// For `--demo-session`: play this file instead of capturing audio, then stop.
     var demoFile: URL?
     /// Set to ask SwiftUI to download the current pair's translation pack.
@@ -92,6 +110,10 @@ final class Engine {
     private var summaryQueue: [UUID] = []
     private var summaryTask: Task<Void, Never>?
 
+    private var micGain: MicGain?
+    private var notesTimer: Task<Void, Never>?
+    private var notesTask: Task<Void, Never>?
+
     private var llmQueue: [UUID] = []
     private var llmWorker: Task<Void, Never>?
 
@@ -111,6 +133,9 @@ final class Engine {
         llmEnabled = defaults.object(forKey: "llmEnabled") as? Bool ?? true
         model = defaults.string(forKey: "llmModel") ?? AppPaths.defaultModel
         glossary = defaults.string(forKey: "glossary") ?? ""
+        micGainAutomatic = defaults.object(forKey: "micGainAutomatic") as? Bool ?? true
+        micGainDB = defaults.double(forKey: "micGainDB")
+        liveNotesEnabled = defaults.object(forKey: "liveNotesEnabled") as? Bool ?? true
     }
 
     // MARK: App lifecycle
@@ -261,14 +286,14 @@ final class Engine {
         errorMessage = nil
         defer { isStarting = false; status = "" }
 
-        if source.isMic, !(await MicCapture.requestPermission()) {
+        if demoFile == nil, source.isMic, !(await MicCapture.requestPermission()) {
             errorMessage = "Microphone access is off. Allow it in System Settings → Privacy & Security → Microphone."
             return
         }
 
         // Live translation comes first: a summary in progress waits until this recording stops.
+        summaryTask?.cancel()
         if let running = summarizingID {
-            summaryTask?.cancel()
             if !summaryQueue.contains(running) { summaryQueue.insert(running, at: 0) }
         }
         let target = sessionID.flatMap { library.session($0) } != nil ? sessionID! : library.newSession()
@@ -309,7 +334,8 @@ final class Engine {
         // 2. Audio.
         let capture: AudioCapture
         if let demoFile {
-            capture = FilePlayback(url: demoFile, speed: 3) {
+            let speed = UserDefaults.standard.double(forKey: "demoSpeed")
+            capture = FilePlayback(url: demoFile, speed: speed > 0 ? speed : 3) {
                 Task { @MainActor in await Engine.shared.stop() }
             }
         } else {
@@ -321,15 +347,23 @@ final class Engine {
         let toSpeech = PCMConverter(target: .speech16k)
         let speechQueue = DispatchQueue(label: "Kiku.speech", qos: .userInitiated)
         let meter = LevelMeter()
+        let gain = source.isMic ? MicGain(settings: micGainSettings) : nil
         sessionStart = Date()
         guard let recordingID = library.beginRecording(in: target, sourceName: sourceName, pair: pair) else { return }
         currentRecordingID = recordingID
         do {
             try capture.start { buffer in
                 guard let mono = toSpeech.convert(buffer) else { return }
-                speechQueue.async { transcriber.feed(mono) }
-                if let level = meter.add(mono.rmsLevel) {
-                    Task { @MainActor in Engine.shared.level = level }
+                let silenceLevel = gain?.process(mono) ?? Transcriber.silenceLevel
+                let level = meter.add(mono.rmsLevel)
+                speechQueue.async { transcriber.feed(mono, silenceLevel: silenceLevel) }
+                if let level {
+                    let gainDB = gain?.gainDB
+                    Task { @MainActor in
+                        guard Engine.shared.isRunning else { return }
+                        Engine.shared.level = level
+                        if Engine.shared.currentMicGainDB != gainDB { Engine.shared.currentMicGainDB = gainDB }
+                    }
                 }
             }
         } catch {
@@ -342,15 +376,26 @@ final class Engine {
             return
         }
         self.capture = capture
+        micGain = gain
+        // The settings may have changed while the recording was starting.
+        applyMicGain()
         recordingStartedAt = sessionStart
         isRunning = true
+        startLiveNotes()
     }
+
+    private var micGainSettings: MicGain.Settings { .init(automatic: micGainAutomatic, manualDB: Float(micGainDB)) }
+
+    private func applyMicGain() { micGain?.settings = micGainSettings }
 
     func stop() async {
         guard isRunning else { return }
         isRunning = false
+        notesTimer?.cancel()
+        notesTimer = nil
         capture?.stop()
         capture = nil
+        micGain = nil
         // Let the last phrase finish and come through before closing the event stream.
         await transcriber?.stop()
         transcriber = nil
@@ -359,6 +404,7 @@ final class Engine {
         await eventsTask?.value
         eventsTask = nil
         level = 0
+        currentMicGainDB = nil
         recordingStartedAt = nil
         let sessionID = library.recordingSessionID
         library.endRecording()
@@ -478,6 +524,135 @@ final class Engine {
         }
     }
 
+    // MARK: Live notes
+
+    /// Checks the conversation once a minute until the recording stops.
+    private func startLiveNotes() {
+        let custom = UserDefaults.standard.double(forKey: "liveNotesInterval")   // seconds; for tests
+        let interval = custom > 0 ? custom : 60
+        liveNotesFailed = false
+        notesTimer?.cancel()
+        notesTimer = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled else { return }
+                checkConversation()
+            }
+        }
+    }
+
+    private func checkConversation() {
+        guard notesTask == nil, isRunning, liveNotesEnabled, llmEnabled, llmState == .ready,
+              let id = library.recordingSessionID else { return }
+        notesTask = Task {
+            do {
+                try await catchUpNotes(id, live: true)
+                liveNotesFailed = false
+            } catch {
+                // Nothing is lost: the next check starts from the same line.
+                NSLog("Kiku: live notes failed: \(error)")
+                liveNotesFailed = true
+            }
+            notesTask = nil
+        }
+    }
+
+    /// Brings a session's questions, and while recording (`live`) its summary, up to its newest line.
+    private func catchUpNotes(_ id: UUID, live: Bool) async throws {
+        updatingNotesID = id
+        defer { updatingNotesID = nil }
+        while let session = library.session(id), let notes = session.notes {
+            // The batch: sentences after the last covered line.
+            var end = notes.coveredLines
+            var batch: [Utterance] = []
+            var characters = 0
+            var isFull = false
+            for line in session.lines.dropFirst(notes.coveredLines) {
+                // The newest sentence may still be growing; leave it for the next check.
+                if live, isRunning, line.id == session.sentences.last?.id, Date().timeIntervalSince(line.wallTime) < 10 { break }
+                if characters > 0, characters + line.original.count > LiveNotesWriter.batchCharacters { isFull = true; break }
+                if line.kind == .sentence {
+                    batch.append(line)
+                    characters += line.original.count
+                }
+                end += 1
+            }
+            guard !batch.isEmpty else { return }
+            let new = batch.map(\.original)
+            let started = Date()
+            let before = session.lines.prefix(notes.coveredLines).filter { $0.kind == .sentence }.map(\.original)
+            let earlier = Array(before.suffix(LiveNotesWriter.questionContext))
+            let writer = LiveNotesWriter(model: server.model, pair: session.pair)
+
+            // Questions first: they're quick, and an answer should show up as soon as it's found.
+            // The latest answers are looked at again too: plans change ("the 15th" → "no, the 20th").
+            for question in notes.open.suffix(LiveNotesWriter.maxOpenQuestions) + notes.recentlyAnswered {
+                let answer = try await writer.answer(to: question.text, known: question.answer, in: new, earlier: earlier)
+                try Task.checkCancellation()
+                guard let answer else { continue }
+                library.updateNotes(id) { notes in
+                    guard let i = notes.questions.firstIndex(where: { $0.id == question.id }) else { return }
+                    notes.questions[i].answer = answer.text
+                    notes.questions[i].answeredAt = Date()
+                }
+            }
+            let current = library.session(id)?.notes ?? notes
+            let found = try await writer.newQuestions(listed: current.questions.map(\.text),
+                                                      earlier: Array(before.suffix(LiveNotesWriter.summaryContext)), new: new,
+                                                      summary: current.summary ?? session.summary?.text)
+            try Task.checkCancellation()
+            library.updateNotes(id) { notes in
+                notes.questions += found.map { q in
+                    ListenerQuestion(text: q.text, askedAt: batch[q.line].wallTime, answer: q.answer,
+                                     answeredAt: q.answer == nil ? nil : Date(), askedInLine: q.wasAsked ? batch[q.line].id : nil)
+                }
+            }
+            // After Stop the full summary comes next, so only the questions need the last lines.
+            var summary: String?
+            if live {
+                summary = try await writer.updateSummary(previous: current.summary ?? session.summary?.text,
+                                                         earlier: Array(before.suffix(LiveNotesWriter.summaryContext)), new: new)
+                try Task.checkCancellation()
+            }
+            library.updateNotes(id) { notes in
+                notes.coveredLines = end
+                notes.updatedAt = Date()
+                if let summary, !summary.isEmpty { notes.summary = summary }
+            }
+            NSLog("Kiku: live notes for \(new.count) lines took \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+            // What was said during this check waits for the next one, a minute later. Only a backlog goes on.
+            guard isFull else { return }
+        }
+    }
+
+    /// After Stop: looks for the answers to the questions still open in the whole conversation. While recording,
+    /// only the lines around a question and those after it are searched, so this is for longer conversations.
+    private func searchOpenQuestions(_ id: UUID) async throws {
+        guard let session = library.session(id), let open = session.notes?.open, !open.isEmpty,
+              session.sentences.count > LiveNotesWriter.summaryContext else { return }
+        updatingNotesID = id
+        defer { updatingNotesID = nil }
+        let writer = LiveNotesWriter(model: server.model, pair: session.pair)
+        for question in open.suffix(LiveNotesWriter.maxSearchedQuestions) {
+            let lines = session.sentences.filter { $0.id != question.askedInLine }.map(\.original)
+            let answer = try await writer.search(for: question.text, in: lines)
+            try Task.checkCancellation()
+            guard let answer else { continue }
+            library.updateNotes(id) { notes in
+                guard let i = notes.questions.firstIndex(where: { $0.id == question.id }) else { return }
+                notes.questions[i].answer = answer
+                notes.questions[i].answeredAt = Date()
+            }
+        }
+    }
+
+    func dismissQuestion(_ questionID: UUID, in sessionID: UUID) {
+        library.updateNotes(sessionID) { notes in
+            guard let i = notes.questions.firstIndex(where: { $0.id == questionID }) else { return }
+            notes.questions[i].dismissed = true
+        }
+    }
+
     // MARK: Summaries
 
     /// Asks for a summary of `id` once nothing is recording and the LLM is ready.
@@ -526,8 +701,14 @@ final class Engine {
         summaryError[id] = nil
         let summarizer = Summarizer(model: server.model, pair: session.pair)
         summaryTask = Task {
+            // Let a check that was running at Stop finish, then settle the questions with the last lines.
+            await notesTask?.value
+            if liveNotesEnabled, !Task.isCancelled {
+                do { try await catchUpNotes(id, live: false) } catch { NSLog("Kiku: last questions check failed: \(error)") }
+            }
             let started = Date()
             do {
+                try Task.checkCancellation()
                 let result = try await summarizer.summarize(lines: lines, previous: previous) { text in
                     Task { @MainActor in
                         if Engine.shared.summarizingID == id { Engine.shared.summaryDraft = text }
@@ -541,6 +722,11 @@ final class Engine {
                 // A recording started; it's queued again.
             } catch {
                 if !Task.isCancelled { summaryError[id] = "Couldn't write the summary: \(error.localizedDescription)" }
+            }
+            // The summary is on screen; now there's time for the questions it didn't settle.
+            if liveNotesEnabled, !Task.isCancelled {
+                summarizingID = nil
+                do { try await searchOpenQuestions(id) } catch { NSLog("Kiku: search for answers failed: \(error)") }
             }
             summarizingID = nil
             summaryDraft = ""
