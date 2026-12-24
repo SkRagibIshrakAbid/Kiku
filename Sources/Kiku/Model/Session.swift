@@ -80,7 +80,6 @@ struct Session: Identifiable, Equatable, Codable {
     var recordings: [Recording] = []
     var lines: [Utterance] = []
     var summary: SessionSummary?
-    var notes: LiveNotes?       // nil in sessions last recorded before live notes existed
 
     init(id: UUID = UUID(), createdAt: Date = Date()) {
         self.id = id
@@ -113,9 +112,6 @@ struct Session: Identifiable, Equatable, Codable {
         var out = "# \(title)\n\n_\(createdAt.formatted(date: .complete, time: .shortened))_\n\n"
         if let summary {
             out += "## Summary\n\n\(summary.text)\n\n---\n\n"
-        }
-        if let questions = notes?.markdown(), !questions.isEmpty {
-            out += "## Questions\n\n\(questions)\n---\n\n"
         }
         for (index, recording) in recordings.enumerated() {
             out += "## Recording \(index + 1) · \(recording.startedAt.formatted(date: .omitted, time: .shortened)) · \(recording.sourceName) · \(recording.pair.displayLabel)\n\n"

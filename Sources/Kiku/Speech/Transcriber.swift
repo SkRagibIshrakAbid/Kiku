@@ -29,7 +29,7 @@ final class Transcriber {
     // Phrase splitting. SpeechAnalyzer alone can keep one "phrase" open for a whole conversation, so the
     // translation would only arrive at the very end. We close a phrase at a short pause, or after a long stretch.
     private static let sampleRate = 16_000.0
-    static let silenceLevel: Float = 0.006       // RMS below this counts as silence
+    private static let silenceLevel: Float = 0.006       // RMS below this counts as silence
     private static let pauseToSplit = 0.45               // seconds of silence that end a phrase
     private static let maxPhrase = 9.0                   // seconds of talking before we split anyway
     private var samplesFed: Int64 = 0
@@ -124,14 +124,13 @@ final class Transcriber {
     }
 
     /// Feed 16 kHz mono Float32 audio. Call from one thread only.
-    /// Audio quieter than `silenceLevel` counts as a pause.
-    func feed(_ buffer: AVAudioPCMBuffer, silenceLevel: Float = Transcriber.silenceLevel) {
+    func feed(_ buffer: AVAudioPCMBuffer) {
         guard let continuation, let analyzer, let converted = converter?.convert(buffer) else { return }
         continuation.yield(AnalyzerInput(buffer: converted))
 
         let frames = Int64(buffer.frameLength)
         samplesFed += frames
-        if buffer.rmsLevel < silenceLevel {
+        if buffer.rmsLevel < Self.silenceLevel {
             silentSamples += frames
         } else {
             silentSamples = 0

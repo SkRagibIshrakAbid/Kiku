@@ -31,7 +31,6 @@ private struct GeneralSettings: View {
                 Text("Computer audio is what plays through your Mac (a call, a video). A microphone picks up the room.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Microphone level") { MicLevelControls() }
             Section("Storage") {
                 LabeledContent("Sessions") {
                     Button("Show in Finder") { AppPaths.ensure(AppPaths.sessions); NSWorkspace.shared.open(AppPaths.sessions) }
@@ -130,8 +129,6 @@ private struct TranslationSettings: View {
             }
             Section("Local model") {
                 Toggle("Refine translations and write summaries with the local model", isOn: $engine.llmEnabled)
-                Toggle("Update the summary and questions every minute while recording", isOn: $engine.liveNotesEnabled)
-                    .disabled(!engine.llmEnabled)
                 LabeledContent("Status") {
                     if engine.installer.isRunning {
                         Button("Downloading" + (engine.installer.fraction.map { " · \(Int($0 * 100))%" } ?? "…")) {

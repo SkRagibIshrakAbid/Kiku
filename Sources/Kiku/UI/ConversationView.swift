@@ -95,7 +95,7 @@ struct EmptySessionView: View {
                     CaptionsButton().fixedSize()
                 }
                 .foregroundStyle(.secondary)
-                Text("⌘R starts and stops · the summary builds up while people talk")
+                Text("⌘R starts and stops · the summary is written when you stop")
                     .font(.caption).foregroundStyle(.tertiary)
             }
         }

@@ -5,24 +5,19 @@ import SwiftUI
 enum Main {
     static func main() {
         let args = CommandLine.arguments
-        func value(_ flag: String) -> String? {
-            args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-        }
-        let pair = LanguagePair(source: value("--from") ?? LanguagePair.default.source,
-                                target: value("--to") ?? LanguagePair.default.target)
         if args.contains("--prepare") {
             runCLI(prepare)
         } else if let i = args.firstIndex(of: "--transcribe-file"), i + 1 < args.count {
+            func value(_ flag: String) -> String? {
+                args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+            }
+            let pair = LanguagePair(source: value("--from") ?? LanguagePair.default.source,
+                                    target: value("--to") ?? LanguagePair.default.target)
             runCLI { await FileTest.run(path: args[i + 1], pair: pair, translate: !args.contains("--no-translate")) }
         } else if args.contains("--list-languages") {
             runCLI { await listLanguages() }
         } else if args.contains("--test-sentences") {
             exit(SentenceBuilder.selfTest())
-        } else if args.contains("--test-notes") {
-            guard let transcript = value("--test-notes"), !transcript.hasPrefix("-") else { exit(LiveNotesWriter.selfTest()) }
-            runCLI { await LiveNotesWriter.run(path: transcript, pair: pair) }
-        } else if args.contains("--test-gain") {
-            exit(MicGain.selfTest())
         } else if args.contains("--release-assets") {
             runCLI {
                 let released = await Transcriber.releaseAssets()
@@ -144,8 +139,6 @@ struct AppCommands: Commands {
         CommandGroup(after: .sidebar) {
             Button(engine.showSummary ? "Hide Summary" : "Show Summary") { engine.showSummary.toggle() }
                 .keyboardShortcut("s", modifiers: [.command, .option])
-            Button(engine.showQuestions ? "Hide Questions" : "Show Questions") { engine.showQuestions.toggle() }
-                .keyboardShortcut("u", modifiers: [.command, .option])
         }
     }
 }

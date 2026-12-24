@@ -111,17 +111,7 @@ final class SessionLibrary {
     func setSummary(_ id: UUID, text: String, title: String?, recordingCount: Int) {
         guard let i = index(of: id) else { return }
         sessions[i].summary = SessionSummary(text: text, updatedAt: Date(), recordingCount: recordingCount)
-        sessions[i].notes?.summary = nil   // this one covers it
         if let title, !title.isEmpty, !sessions[i].titleIsCustom { sessions[i].title = title }
-        touch(i)
-    }
-
-    /// Changes a session's live notes (if it has any).
-    func updateNotes(_ id: UUID, _ change: (inout LiveNotes) -> Void) {
-        guard let i = index(of: id), var notes = sessions[i].notes else { return }
-        change(&notes)
-        guard notes != sessions[i].notes else { return }
-        sessions[i].notes = notes
         touch(i)
     }
 
@@ -133,8 +123,6 @@ final class SessionLibrary {
         let recording = Recording(id: UUID(), startedAt: Date(), sourceName: sourceName, pair: pair)
         var session = sessions.remove(at: i)
         session.recordings.append(recording)
-        // Older sessions: start with what's said from now on, not with the whole history.
-        if session.notes == nil { session.notes = LiveNotes(coveredLines: session.lines.count) }
         sessions.insert(session, at: 0)
         recordingSessionID = sessionID
         recordingID = recording.id

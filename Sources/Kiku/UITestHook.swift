@@ -1,9 +1,8 @@
-import AVFoundation
 import AppKit
 
 /// Hidden test hook: `--snapshots <dir>` makes the app read `<dir>/command.txt` on SIGUSR1, act on it, and write
 /// `<dir>/window.png` (a picture of its own main window, which needs no screen-recording permission).
-/// Commands: snapshot · select <n> · search <text> · summary on|off · questions on|off · gain auto|<dB> · new · appearance light|dark · rename <title>
+/// Commands: snapshot · select <n> · search <text> · summary on|off · new · appearance light|dark · rename <title>
 @MainActor
 enum UITestHook {
     private static var source: DispatchSourceSignal?
@@ -25,8 +24,6 @@ enum UITestHook {
         }
         let inst = engine0.installer
         out += "model phase=\(inst.phase) step=\(inst.step?.rawValue ?? "-") bytes=\(inst.downloadedBytes)/\(inst.totalBytes ?? -1) sheet=\(inst.showSheet) llm=\(engine0.llmState) installed=\(LLMServer.isInstalled(model: engine0.model))\n"
-        out += "audio running=\(engine0.isRunning) level=\(engine0.level) source=\(engine0.source) micAuth=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) error=\(engine0.errorMessage ?? "-")\n"
-        out += "gain automatic=\(engine0.micGainAutomatic) manual=\(engine0.micGainDB) now=\(engine0.currentMicGainDB.map { "\($0)" } ?? "-")\n"
         let overlay = OverlayController.shared
         for screen in NSScreen.screens {
             out += "screen \(OverlayController.displayID(screen)) \(screen.localizedName) visible=\(screen.visibleFrame)\n"
@@ -76,15 +73,10 @@ enum UITestHook {
             if library.sessions.indices.contains(index) { library.selectedID = library.sessions[index].id }
         case "search": library.searchText = argument
         case "summary": engine.showSummary = argument != "off"
-        case "questions": engine.showQuestions = argument != "off"
-        case "gain":
-            engine.micGainAutomatic = argument == "auto"
-            if let db = Double(argument) { engine.micGainDB = db }
         case "new": library.newSession()
         case "appearance": NSApp.appearance = NSAppearance(named: argument == "dark" ? .darkAqua : .aqua)
         case "rename": if let id = library.selectedID { library.rename(id, to: argument) }
         case "dump": dump(to: dumpURL)
-        case "record": if (argument == "stop") == engine.isRunning { engine.toggle() }
         case "delete": if let id = library.selectedID { library.delete(id) }
         case "model":
             switch argument {

@@ -29,9 +29,7 @@ No accounts, no API keys, no cloud: speech recognition, translation and summarie
 | 💬 **Clean lines in group talk** | One sentence per line. Reactions like うん or そうそう go on their own small line, so the sentence they interrupted stays whole: `↳ うん · Yeah.` |
 | 🧠 **Context-aware translation** | The LLM sees the conversation so far, so dropped subjects (「行ってきました」) come out as the right "I", "she" or "they". Add names and terms in the glossary. |
 | 🗂️ **Sessions, like chats** | Every recording goes into a session in the sidebar, searchable and grouped by day. Start a new one, or **Continue** an older one. |
-| 📝 **Live summary** | While you record, the local model updates the summary every minute. When you stop, it writes the full one: an overview, key points, decisions and to-dos, and names and terms, plus a title for the session. |
-| 💭 **Questions while you listen** | Kiku listens along and notes the questions that come to mind ("Why do they ship it by sea?"), plus the ones people ask aloud. Each stays open until the conversation answers it, then shows the answer. Answers are updated if plans change. |
-| 🎙️ **Microphone level** | Quiet voices are raised and loud ones lowered automatically, or set the level yourself, also while recording. Your Mac's own input volume isn't touched. |
+| 📝 **Automatic summaries** | When you stop, the local model writes an overview, key points, decisions and to-dos, and names and terms, then gives the session a title. It's updated after every later recording. |
 | 🌐 **Many languages** | Choose the spoken language and the target language, like a translator app: **[spoken ▾] ⇄ [translate into ▾]**. |
 | 🪟 **Floating captions** | An always-on-top caption strip that works over full-screen video. Click **Captions** in the toolbar, and pick which display it appears on. |
 | 🔒 **Stays on your Mac** | Sessions are plain JSON files on your Mac, and audio is never saved. Export any session as Markdown. |
@@ -65,7 +63,6 @@ No accounts, no API keys, no cloud: speech recognition, translation and summarie
 | ⇧⌘R | Record in a new session |
 | ⌘N | New session |
 | ⌥⌘S | Show or hide the summary |
-| ⌥⌘U | Show or hide the questions |
 | ⌥⌘O | Show or hide the floating captions |
 | ⇧⌘E | Export the session as Markdown |
 
@@ -79,11 +76,8 @@ flowchart LR
     C --> E["Local LLM · Qwen3-30B-A3B<br/>refined, with context"]
     E --> F["Session"]
     D --> F
-    F -- every minute --> H["Local LLM<br/>live summary + questions"]
-    F -- recording stops --> G["Local LLM<br/>full summary + title"]
+    F -- recording stops --> G["Local LLM<br/>summary + title"]
 ```
-
-**The check every minute** reads only the new lines, plus the summary so far and the most recent lines. Re-reading everything would hold up the captions more and more (about 10 s after an hour), and the new lines alone would let earlier facts slip out of the summary. The full summary after **Stop** is written from the conversation itself, and questions still open are then looked up in all of it. Turn the checks off in **Settings → Translation**.
 
 ## 🌐 Languages
 
@@ -180,10 +174,9 @@ scripts/uninstall.sh
 ```
 - `--no-translate`: lines only
 - `--from en-US --to ja`: other languages
-- `--test-sentences`, `--test-gain`, `--test-notes`: built-in checks of the sentence builder, the microphone level and the live notes
-- `--test-notes transcript.txt`: run a text transcript through the live notes, one check per block (separate blocks with a blank line). Kiku must be running with the local model ready.
+- `--test-sentences`: the sentence builder's built-in checks
 
-**Try the whole app without audio permissions.** This plays a file at 3× speed into a new session; add `--continue` to use the latest session instead, or `-demoSpeed 1` for normal speed:
+**Try the whole app without audio permissions.** This plays a file at 3× speed into a new session; add `--continue` to use the latest session instead:
 ```bash
 open ~/Applications/Kiku.app --args --demo-session /path/to/audio.wav
 ```
@@ -197,11 +190,11 @@ Resources/                    Info.plist, app icon, install-model.sh (the model 
 Sources/Kiku/
   App.swift                   app, menus and shortcuts, menu bar, command-line flags
   Engine.swift                the pipeline: capture → speech-to-text → sentences → translation
-  Audio/                      Core Audio process tap, microphone and its level, format conversion
+  Audio/                      Core Audio process tap, microphone, format conversion
   Speech/                     SpeechAnalyzer, SentenceBuilder (sentences and reactions per language)
-  Translation/                Apple Translation, mlx_lm.server, LLM client, summarizer, live notes, language lists
+  Translation/                Apple Translation, mlx_lm.server, LLM client, summarizer, language lists
   Model/                      sessions, recordings, storage, paths
-  UI/                         main window, sidebar, conversation, summary, questions, floating captions, settings
+  UI/                         main window, sidebar, conversation, summary, floating captions, settings
 scripts/                      setup.sh, run.sh, package.sh (the disk image), uninstall.sh, common.sh (every path)
 ```
 </details>
