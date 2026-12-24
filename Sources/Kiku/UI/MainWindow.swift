@@ -72,6 +72,7 @@ struct MainToolbar: ToolbarContent {
             LanguageBar()
             SourceMenu()
                 .labelStyle(.titleAndIcon)
+            if engine.source.isMic { MicLevelButton() }
             RecordButton()
             CaptionsButton()
             Button {

@@ -30,6 +30,7 @@ No accounts, no API keys, no cloud: speech recognition, translation and summarie
 | 🧠 **Context-aware translation** | The LLM sees the conversation so far, so dropped subjects (「行ってきました」) come out as the right "I", "she" or "they". Add names and terms in the glossary. |
 | 🗂️ **Sessions, like chats** | Every recording goes into a session in the sidebar, searchable and grouped by day. Start a new one, or **Continue** an older one. |
 | 📝 **Automatic summaries** | When you stop, the local model writes an overview, key points, decisions and to-dos, and names and terms, then gives the session a title. It's updated after every later recording. |
+| 🎙️ **Microphone level** | Quiet voices are raised and loud ones lowered automatically, or set the level yourself, also while recording. Your Mac's own input volume isn't touched. |
 | 🌐 **Many languages** | Choose the spoken language and the target language, like a translator app: **[spoken ▾] ⇄ [translate into ▾]**. |
 | 🪟 **Floating captions** | An always-on-top caption strip that works over full-screen video. Click **Captions** in the toolbar, and pick which display it appears on. |
 | 🔒 **Stays on your Mac** | Sessions are plain JSON files on your Mac, and audio is never saved. Export any session as Markdown. |
@@ -174,7 +175,7 @@ scripts/uninstall.sh
 ```
 - `--no-translate`: lines only
 - `--from en-US --to ja`: other languages
-- `--test-sentences`: the sentence builder's built-in checks
+- `--test-sentences`, `--test-gain`: built-in checks of the sentence builder and the microphone level
 
 **Try the whole app without audio permissions.** This plays a file at 3× speed into a new session; add `--continue` to use the latest session instead:
 ```bash
@@ -190,7 +191,7 @@ Resources/                    Info.plist, app icon, install-model.sh (the model 
 Sources/Kiku/
   App.swift                   app, menus and shortcuts, menu bar, command-line flags
   Engine.swift                the pipeline: capture → speech-to-text → sentences → translation
-  Audio/                      Core Audio process tap, microphone, format conversion
+  Audio/                      Core Audio process tap, microphone and its level, format conversion
   Speech/                     SpeechAnalyzer, SentenceBuilder (sentences and reactions per language)
   Translation/                Apple Translation, mlx_lm.server, LLM client, summarizer, language lists
   Model/                      sessions, recordings, storage, paths

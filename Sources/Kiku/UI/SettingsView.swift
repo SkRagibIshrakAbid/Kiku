@@ -31,6 +31,7 @@ private struct GeneralSettings: View {
                 Text("Computer audio is what plays through your Mac (a call, a video). A microphone picks up the room.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Section("Microphone level") { MicLevelControls() }
             Section("Storage") {
                 LabeledContent("Sessions") {
                     Button("Show in Finder") { AppPaths.ensure(AppPaths.sessions); NSWorkspace.shared.open(AppPaths.sessions) }

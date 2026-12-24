@@ -18,6 +18,8 @@ enum Main {
             runCLI { await listLanguages() }
         } else if args.contains("--test-sentences") {
             exit(SentenceBuilder.selfTest())
+        } else if args.contains("--test-gain") {
+            exit(MicGain.selfTest())
         } else if args.contains("--release-assets") {
             runCLI {
                 let released = await Transcriber.releaseAssets()

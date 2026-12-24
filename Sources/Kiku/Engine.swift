@@ -46,6 +46,14 @@ final class Engine {
         didSet { UserDefaults.standard.set(glossary, forKey: "glossary") }
     }
 
+    /// Raise or lower the microphone by itself, or by `micGainDB`. Both can change while recording.
+    var micGainAutomatic: Bool {
+        didSet { UserDefaults.standard.set(micGainAutomatic, forKey: "micGainAutomatic"); applyMicGain() }
+    }
+    var micGainDB: Double {
+        didSet { UserDefaults.standard.set(micGainDB, forKey: "micGainDB"); applyMicGain() }
+    }
+
     // MARK: State
 
     private(set) var isRunning = false
@@ -53,6 +61,8 @@ final class Engine {
     private(set) var status = ""
     var errorMessage: String?
     private(set) var level: Float = 0
+    /// The gain on the microphone right now (nil when not recording one).
+    private(set) var currentMicGainDB: Float?
     private(set) var llmState: LLMServer.State = .off
     /// Apple Translation for the current pair: installed, needs a download, or not offered (the local model only).
     private(set) var translationStatus: LanguageCatalog.Status = .installed
@@ -92,6 +102,8 @@ final class Engine {
     private var summaryQueue: [UUID] = []
     private var summaryTask: Task<Void, Never>?
 
+    private var micGain: MicGain?
+
     private var llmQueue: [UUID] = []
     private var llmWorker: Task<Void, Never>?
 
@@ -111,6 +123,8 @@ final class Engine {
         llmEnabled = defaults.object(forKey: "llmEnabled") as? Bool ?? true
         model = defaults.string(forKey: "llmModel") ?? AppPaths.defaultModel
         glossary = defaults.string(forKey: "glossary") ?? ""
+        micGainAutomatic = defaults.object(forKey: "micGainAutomatic") as? Bool ?? true
+        micGainDB = defaults.double(forKey: "micGainDB")
     }
 
     // MARK: App lifecycle
@@ -261,7 +275,7 @@ final class Engine {
         errorMessage = nil
         defer { isStarting = false; status = "" }
 
-        if source.isMic, !(await MicCapture.requestPermission()) {
+        if demoFile == nil, source.isMic, !(await MicCapture.requestPermission()) {
             errorMessage = "Microphone access is off. Allow it in System Settings → Privacy & Security → Microphone."
             return
         }
@@ -321,15 +335,23 @@ final class Engine {
         let toSpeech = PCMConverter(target: .speech16k)
         let speechQueue = DispatchQueue(label: "Kiku.speech", qos: .userInitiated)
         let meter = LevelMeter()
+        let gain = source.isMic ? MicGain(settings: micGainSettings) : nil
         sessionStart = Date()
         guard let recordingID = library.beginRecording(in: target, sourceName: sourceName, pair: pair) else { return }
         currentRecordingID = recordingID
         do {
             try capture.start { buffer in
                 guard let mono = toSpeech.convert(buffer) else { return }
-                speechQueue.async { transcriber.feed(mono) }
-                if let level = meter.add(mono.rmsLevel) {
-                    Task { @MainActor in Engine.shared.level = level }
+                let silenceLevel = gain?.process(mono) ?? Transcriber.silenceLevel
+                let level = meter.add(mono.rmsLevel)
+                speechQueue.async { transcriber.feed(mono, silenceLevel: silenceLevel) }
+                if let level {
+                    let gainDB = gain?.gainDB
+                    Task { @MainActor in
+                        guard Engine.shared.isRunning else { return }
+                        Engine.shared.level = level
+                        if Engine.shared.currentMicGainDB != gainDB { Engine.shared.currentMicGainDB = gainDB }
+                    }
                 }
             }
         } catch {
@@ -342,15 +364,23 @@ final class Engine {
             return
         }
         self.capture = capture
+        micGain = gain
+        // The settings may have changed while the recording was starting.
+        applyMicGain()
         recordingStartedAt = sessionStart
         isRunning = true
     }
+
+    private var micGainSettings: MicGain.Settings { .init(automatic: micGainAutomatic, manualDB: Float(micGainDB)) }
+
+    private func applyMicGain() { micGain?.settings = micGainSettings }
 
     func stop() async {
         guard isRunning else { return }
         isRunning = false
         capture?.stop()
         capture = nil
+        micGain = nil
         // Let the last phrase finish and come through before closing the event stream.
         await transcriber?.stop()
         transcriber = nil
@@ -359,6 +389,7 @@ final class Engine {
         await eventsTask?.value
         eventsTask = nil
         level = 0
+        currentMicGainDB = nil
         recordingStartedAt = nil
         let sessionID = library.recordingSessionID
         library.endRecording()

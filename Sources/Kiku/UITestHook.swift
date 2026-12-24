@@ -2,7 +2,7 @@ import AppKit
 
 /// Hidden test hook: `--snapshots <dir>` makes the app read `<dir>/command.txt` on SIGUSR1, act on it, and write
 /// `<dir>/window.png` (a picture of its own main window, which needs no screen-recording permission).
-/// Commands: snapshot · select <n> · search <text> · summary on|off · new · appearance light|dark · rename <title>
+/// Commands: snapshot · select <n> · search <text> · summary on|off · gain auto|<dB> · new · appearance light|dark · rename <title>
 @MainActor
 enum UITestHook {
     private static var source: DispatchSourceSignal?
@@ -73,6 +73,9 @@ enum UITestHook {
             if library.sessions.indices.contains(index) { library.selectedID = library.sessions[index].id }
         case "search": library.searchText = argument
         case "summary": engine.showSummary = argument != "off"
+        case "gain":
+            engine.micGainAutomatic = argument == "auto"
+            if let db = Double(argument) { engine.micGainDB = db }
         case "new": library.newSession()
         case "appearance": NSApp.appearance = NSAppearance(named: argument == "dark" ? .darkAqua : .aqua)
         case "rename": if let id = library.selectedID { library.rename(id, to: argument) }
